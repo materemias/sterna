@@ -10,6 +10,28 @@ do (function()
 		store.paneStates, store.panesListed, store.waitingMemo = {}, false, nil
 		store.jobEventAt, store.paneGoneAt, store.jobPending = {}, {}, {}
 		store.scanning, store.scanRetryAt, store.waitingRaw = false, 0, ""
+		store.helperSeq += 1
+		prefs.noteDetected({ detected = {} }, store.helperSeq)
+		store.detected, store.fetching, store.fetchQueued, store.usage = nil, false, nil, nil
+	end
+
+	local function detect(ids: { string })
+		local list = {}
+		for _, id in ids do
+			table.insert(list, { id = id, name = if id == "github-copilot" then "GitHub Copilot" else id })
+		end
+		store.helperSeq += 1
+		prefs.noteDetected({ detected = list }, store.helperSeq)
+	end
+
+	local function fetchRuns(): { any }
+		local out = {}
+		for _, r in fake.runsOf("codexbar_fetch.py") do
+			if not fake.has(r.argv, "--cache-only") then
+				table.insert(out, r)
+			end
+		end
+		return out
 	end
 
 	local function view(fields: any): any
@@ -146,7 +168,8 @@ do (function()
 
 	check("measuredAt: the oldest of the enabled providers' newest readings", function()
 		fresh("d1")
-		fake.kv.settings = { providers = { "claude", "codex" } }
+		fake.kv.settings = { disabledProviders = { "zai" } }
+		detect({ "claude", "codex", "zai" })
 		local snap = { providers = {
 			{ id = "claude", cachedAt = "2026-01-01T00:00:10Z" },
 			{ id = "claude", cachedAt = "2026-01-01T00:00:30Z" },
@@ -157,6 +180,134 @@ do (function()
 		assert(measuredAt(snap) == epoch("2026-01-01T00:05:00Z"), "the newest reading of any: " .. measuredAt(snap))
 		table.remove(snap.providers, 3)
 		assert(measuredAt(snap, true) == 0, "a provider without a reading counts as 0")
+	end)
+
+	check("migrateProviders: the saved enabled list becomes the disabled list, once", function()
+		fresh("d1")
+		fake.kv.settings = { providers = { "claude", "codex" }, usage = true }
+		store:migrateProviders()
+		local s = fake.kv.settings
+		assert(s.providers == nil and s.usage == true, tern.json.encode(s))
+		assert(tern.json.encode(s.disabledProviders) == tern.json.encode({ "zai", "opencodego", "openrouter", "kilo", "typesafe" }),
+			tern.json.encode(s.disabledProviders))
+		s.disabledProviders = { "kilo" }
+		store:migrateProviders()
+		assert(fake.kv.settings.disabledProviders[1] == "kilo" and #fake.kv.settings.disabledProviders == 1, "migrated twice")
+		fake.kv.settings = nil
+		store:migrateProviders()
+		assert(tern.json.encode(fake.kv.settings.disabledProviders) == tern.json.encode({ "typesafe" }), "nothing saved keeps TypeSafe off")
+	end)
+
+	check("prefs: provider rows follow detected; toggling writes disabledProviders", function()
+		fresh("d1")
+		local s = prefs.new(fakeBlock().cx, "providers")
+		local function rowIds(): { string }
+			local ids = {}
+			local _, rows = settingsSections(s)
+			for _, row in rows do
+				table.insert(ids, row.id)
+			end
+			return ids
+		end
+		assert(#rowIds() == 0, "no rows before detection: " .. table.concat(rowIds(), ","))
+		detect({ "claude", "codex", "github-copilot" })
+		assert(table.concat(rowIds(), ",") == "provider.claude,provider.codex,provider.github-copilot", table.concat(rowIds(), ","))
+		local copilot = SETTINGS_BY_ID["provider.github-copilot"]
+		assert(copilot.label == "GitHub Copilot" and rowValue(copilot) == true, "a new provider starts on")
+		assert(saveSetting(s, copilot, false))
+		assert(tern.json.encode(fake.kv.settings.disabledProviders) == tern.json.encode({ "github-copilot" }), tern.json.encode(fake.kv.settings))
+		assert(table.concat(store:providers(), ",") == "claude,codex", "enabled = detected - disabled")
+		detect({ "claude", "github-copilot" })
+		assert(table.concat(rowIds(), ",") == "provider.claude,provider.github-copilot", "a vanished provider's row goes")
+		assert(SETTINGS_BY_ID["provider.codex"] == nil)
+		detect({})
+	end)
+
+	check("fetchUsage: runs before detection, excludes the disabled providers", function()
+		fresh("d1")
+		fake.kv.settings = { disabledProviders = { "kilo", "zai" } }
+		fetchUsage()
+		local runs = fetchRuns()
+		assert(#runs == 1, "the first fetch runs while detection is unknown")
+		local argv = runs[1].argv
+		local i = table.find(argv, "--exclude-providers")
+		assert(i and argv[i + 1] == "kilo,zai" and not fake.has(argv, "--providers"), table.concat(argv, " "))
+		fake.answer(runs[1], { stdout = fake.json({ providers = {}, detected = { { id = "zai", name = "z.ai" }, { id = "kilo", name = "Kilo" } } }) })
+		fetchUsage(true)
+		runs = fetchRuns()
+		assert(#runs == 2, "every detected provider off still fetches, so detection keeps updating")
+		argv = runs[2].argv
+		i = table.find(argv, "--exclude-providers")
+		assert(i and argv[i + 1] == "kilo,zai" and fake.has(argv, "--min-interval"), table.concat(argv, " "))
+		fake.answer(runs[2], { stdout = fake.json({ providers = {}, detected = { { id = "zai", name = "z.ai" }, { id = "kilo", name = "Kilo" } } }) })
+		readUsageCache()
+		local reads = fake.runsOf("codexbar_fetch.py")
+		local read = reads[#reads]
+		assert(fake.has(read.argv, "--cache-only"), "the cache read still runs, so detection keeps updating")
+		fake.answer(read, { stdout = fake.json({ providers = {}, detected = {
+			{ id = "zai", name = "z.ai" }, { id = "kilo", name = "Kilo" }, { id = "github-copilot", name = "GitHub Copilot" } } }) })
+		assert(SETTINGS_BY_ID["provider.github-copilot"] and table.concat(store:providers(), ",") == "github-copilot",
+			"a newly logged-in provider appears")
+		detect({})
+	end)
+
+	check("ompUsage: switched during a fetch, the old answer is dropped and a new fetch follows", function()
+		fresh("d1")
+		fake.kv.settings = { disabledProviders = {} }
+		fetchUsage()
+		local s = prefs.new(fakeBlock().cx, "general")
+		assert(saveSetting(s, SETTINGS_BY_ID.ompUsage, false))
+		local runs = fetchRuns()
+		assert(#runs == 1, "no second fetch while one runs")
+		local err = fake.answer(runs[1], { stdout = fake.json({ providers = { { id = "claude", ok = true } } }) })
+		assert(err == nil, err)
+		assert(store.usage == nil, "the old source's answer was kept")
+		runs = fetchRuns()
+		assert(#runs == 2, "the queued fetch did not start")
+		local i = table.find(runs[2].argv, "--usage-source")
+		assert(i and runs[2].argv[i + 1] == "codexbar", table.concat(runs[2].argv, " "))
+	end)
+
+	check("readUsageCache: a read spawned before a fetch and answering after it keeps the fetch's roster", function()
+		fresh("d1")
+		fake.kv.settings = { disabledProviders = {} }
+		readUsageCache()
+		local read = fake.runsOf("codexbar_fetch.py")[1]
+		fetchUsage()
+		local fetch = fetchRuns()[1]
+		assert(fake.answer(fetch, { stdout = fake.json({ providers = {}, detected = {
+			{ id = "claude", name = "Claude" }, { id = "zai", name = "z.ai" } } }) }) == nil)
+		assert(fake.answer(read, { stdout = fake.json({ providers = {}, detected = { { id = "claude", name = "Claude" } } }) }) == nil)
+		assert(SETTINGS_BY_ID["provider.zai"] and table.concat(store:providers(), ",") == "claude,zai",
+			"the older read's roster replaced the fetch's")
+		detect({})
+	end)
+
+	check("disabledProviders: changed during a fetch, a fetch of the new selection follows it", function()
+		fresh("d1")
+		fake.kv.settings = { disabledProviders = {} }
+		detect({ "claude", "zai" })
+		fetchUsage()
+		local s = prefs.new(fakeBlock().cx, "providers")
+		assert(saveSetting(s, SETTINGS_BY_ID["provider.zai"], false))
+		assert(#fetchRuns() == 1, "no second fetch while one runs")
+		assert(fake.answer(fetchRuns()[1], { stdout = fake.json({ providers = { { id = "claude", ok = true } } }) }) == nil)
+		local runs = fetchRuns()
+		assert(#runs == 2, "the queued fetch did not start")
+		local i = table.find(runs[2].argv, "--exclude-providers")
+		assert(i and runs[2].argv[i + 1] == "zai" and fake.has(runs[2].argv, "--min-interval"), table.concat(runs[2].argv, " "))
+		detect({})
+	end)
+
+	check("disabledProviders: resetting an enabled provider with nothing saved changes nothing", function()
+		fresh("d1")
+		fake.kv.settings = nil
+		detect({ "claude" })
+		local generation = store.usageGeneration
+		local s = prefs.new(fakeBlock().cx, "providers")
+		assert(saveSetting(s, SETTINGS_BY_ID["provider.claude"], tern.json.null))
+		assert(store.usageGeneration == generation, "an unchanged selection dropped the usage helpers' answers")
+		detect({})
 	end)
 
 	check("scanAgents: no history limit, and a minute's wait after a failure", function()

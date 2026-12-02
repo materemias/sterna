@@ -20,9 +20,7 @@ ColumnLayout {
     readonly property real nestIndent: Kirigami.Units.gridUnit
     spacing: 4
 
-    readonly property string iconSource: record && record.id
-        ? Qt.resolvedUrl("../icons/" + record.id + ".svg")
-        : ""
+    readonly property string iconSource: record && record.id ? root.providerIcon(record.id) : ""
 
     readonly property real labelColumnWidth: Kirigami.Units.gridUnit * 2.6
 

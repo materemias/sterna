@@ -116,7 +116,10 @@ local TAB_NAMES = { usage = "Usage", agents = "Agents", waiting = "Waiting", his
 local DEFAULTS = {
 	-- Usage tracking: every usage fetch, cache read and usage view. Off starts no codexbar_fetch.py.
 	usage = true,
-	providers = { "claude", "codex", "zai", "opencodego", "openrouter", "kilo" },
+	-- Usage from `omp usage` first; off reads the CodexBar CLI only.
+	ompUsage = true,
+	-- Provider ids switched off; every other detected provider shows. store.migrateProviders writes it once.
+	disabledProviders = tern.json.array(),
 	cliPath = "",
 	refreshSeconds = 300,
 	historyLimit = 100,
@@ -137,30 +140,26 @@ local NUMBER_LIMITS = { refreshSeconds = { 60, 3600 }, historyLimit = { 10, 1000
 
 -- Parse both persisted configuration and prefs events at their boundary.
 local function parseSetting(name: string, value: any): any
-	if name == "providers" then
+	if name == "disabledProviders" then
 		if type(value) ~= "table" then
 			return nil
 		end
-		local enabled = {}
+		local ids = tern.json.array()
 		local count = 0
 		for k, p in value do
 			if type(k) ~= "number" or k % 1 ~= 0 or k < 1 or k > #value
-				or type(p) ~= "string" or not table.find(PROVIDER_ORDER, p) then
+				or type(p) ~= "string" or not string.find(p, "^[%w._-]+$") then
 				return nil
 			end
-			enabled[p] = true
 			count += 1
+			if not table.find(ids, p) then
+				table.insert(ids, p)
+			end
 		end
 		if count ~= #value then
 			return nil
 		end
-		local ordered = tern.json.array()
-		for _, p in PROVIDER_ORDER do
-			if enabled[p] then
-				table.insert(ordered, p)
-			end
-		end
-		return ordered
+		return ids
 	elseif name == "cliPath" then
 		if type(value) == "string" and utf8.len(value) ~= nil and not string.find(value, "[%z\r\n]") then
 			return value
@@ -411,6 +410,61 @@ local store = {
 		settings[name] = value
 		tern.kv.set("settings", settings)
 	end,
+	-- What the latest helper answer detected, `{ id, name }` in its order; nil until one answered.
+	detected = nil :: { { id: string, name: string } }?,
+	-- Usage helpers in spawn order, and the place of the one whose `detected` was last taken.
+	helperSeq = 0,
+	detectedSeq = 0,
+	-- A fetch to start once the running one completes: its `automatic` argument, a
+	-- forced one winning; nil when none is queued.
+	fetchQueued = nil :: boolean?,
+	-- The enabled providers in detected order; nil while nothing is detected yet.
+	providers = function(self): { string }?
+		if not self.detected then
+			return nil
+		end
+		local disabled = setting("disabledProviders")
+		local out = {}
+		for _, p in self.detected do
+			if not table.find(disabled, p.id) then
+				table.insert(out, p.id)
+			end
+		end
+		return out
+	end,
+	-- False only once detection is known and every provider is off or undetected.
+	anyProvider = function(self): boolean
+		local enabled = self:providers()
+		return enabled == nil or #enabled > 0
+	end,
+	providerName = function(self, id: string): string
+		for _, p in self.detected or {} do
+			if p.id == id then
+				return PROVIDER_NAMES[id] or p.name
+			end
+		end
+		return PROVIDER_NAMES[id] or id
+	end,
+	-- One-shot: the former `providers` list (enabled ids) becomes `disabledProviders`.
+	migrateProviders = function(self)
+		local raw = tern.kv.get("settings")
+		local settings = if type(raw) == "table" then raw else {}
+		if settings.disabledProviders ~= nil then
+			return
+		end
+		local disabled = tern.json.array()
+		if type(settings.providers) == "table" then
+			for _, p in PROVIDER_ORDER do
+				if not table.find(settings.providers, p) then
+					table.insert(disabled, p)
+				end
+			end
+		else
+			table.insert(disabled, "typesafe")
+		end
+		self.writeSetting("disabledProviders", disabled)
+		self.writeSetting("providers", nil)
+	end,
 	-- The dashboard's tabs: Usage only while usage tracking is on.
 	tabs = function(): { string }
 		local shown = {}
@@ -482,6 +536,7 @@ local store = {
 	version = nil :: string?, -- tern/plugin.toml's, read once (prefs.updateRows)
 	updateTimer = nil :: (() -> ())?,
 }
+store:migrateProviders()
 
 -- The settings dialog's state, while it is open over a dashboard (in its layer).
 type Settings = {
@@ -1011,21 +1066,26 @@ end
 
 local function providerCards(snap: any, now: number): { Node }
 	local byId: { [string]: { any } } = {}
-	local enabled = setting("providers")
+	-- Before any answer detected providers, every record shows in the answer's order.
+	local order = store:providers()
+	local enabled = order or {}
 	for _, rec in val(snap.providers) or {} do
 		local id = str(rec.id)
+		if not order and not byId[id] then
+			table.insert(enabled, id)
+		end
 		if table.find(enabled, id) then
 			byId[id] = byId[id] or {}
 			table.insert(byId[id], rec)
 		end
 	end
 	local cards: { Node } = {}
-	for _, id in PROVIDER_ORDER do
+	for _, id in enabled do
 		local recs = byId[id]
 		if not recs then
 			continue
 		end
-		local name = PROVIDER_NAMES[id] or id
+		local name = store:providerName(id)
 		-- Codex, and Claude with several accounts, render one card with a section per account.
 		if (id == "codex" or id == "claude") and #recs > 1 then
 			local body: { Node } = {}
@@ -1326,10 +1386,10 @@ do
 	-- Widget views by widget id, for the enabled providers with a reading.
 	usageWidgets = function(snap, now)
 		local byId: { [string]: { any } } = {}
-		local enabled = setting("providers")
+		local enabled = store:providers()
 		for _, rec in val(snap.providers) or {} do
 			local id = str(rec.id)
-			if table.find(enabled, id) then
+			if not enabled or table.find(enabled, id) then
 				byId[id] = byId[id] or {}
 				table.insert(byId[id], rec)
 			end
@@ -1969,7 +2029,7 @@ local function measuredAt(snap: any, oldest: boolean?): number
 		return all
 	end
 	local least = math.huge
-	for _, id in setting("providers") do
+	for _, id in store:providers() or {} do
 		least = math.min(least, newest[id] or 0)
 	end
 	return if least == math.huge then 0 else least
@@ -2029,14 +2089,19 @@ local function applyUsage(res: ProcessResult)
 end
 
 local function providerArgs(): { string }
-	return { "--cli-path", cliPath(), "--providers", table.concat(setting("providers"), ",") }
+	return {
+		"--cli-path", cliPath(), "--exclude-providers", table.concat(setting("disabledProviders"), ","),
+		"--usage-source", if setting("ompUsage") then "omp" else "codexbar",
+	}
 end
 
 local function fetchUsage(automatic: boolean?)
-	if store.fetching or not setting("usage") or #setting("providers") == 0 then
+	if store.fetching or not setting("usage") then
 		return
 	end
 	store.fetching = true
+	store.helperSeq += 1
+	local spawned = store.helperSeq
 	local generation = store.usageGeneration
 	renderAll()
 	local args = providerArgs()
@@ -2051,11 +2116,19 @@ local function fetchUsage(automatic: boolean?)
 	python("codexbar_fetch.py", args, 90000, function(res)
 		store.fetching = false
 		if generation ~= store.usageGeneration then
+			local queued = store.fetchQueued
+			if queued ~= nil then
+				store.fetchQueued = nil
+				fetchUsage(queued)
+			end
 			renderAll()
 			return
 		end
 		store.usageAt = os.time() -- also after a failure or a refusal, so retries wait a full interval
 		local okj, data = pcall(tern.json.decode, res.stdout)
+		if res.status == 0 and okj and type(data) == "table" then
+			prefs.noteDetected(data, spawned)
+		end
 		if res.status == 0 and okj and type(data) == "table" and val(data.cacheOnly) == true then
 			adoptCache(data)
 		else
@@ -2092,13 +2165,15 @@ end
 -- A settings reread is cache-only, including when the cache is stale.
 -- `inputs` is a usageInputs() digest the caller already computed.
 local function readUsageCache(allowFetch: boolean?, reclassify: boolean?, inputs: string?)
-	if not setting("usage") or #setting("providers") == 0 then
+	if not setting("usage") then
 		return
 	end
 	store.cacheInputs = inputs or usageInputs()
 	store.cacheSpawnAt = os.time()
 	store.cacheSeq += 1
 	local seq = store.cacheSeq
+	store.helperSeq += 1
+	local spawned = store.helperSeq
 	local generation = store.usageGeneration
 	local previous = store.usage
 	local args = providerArgs()
@@ -2122,6 +2197,9 @@ local function readUsageCache(allowFetch: boolean?, reclassify: boolean?, inputs
 			store.cachePaths = paths
 		end
 		local usable = res.status == 0 and okj and type(data) == "table"
+		if usable then
+			prefs.noteDetected(data, spawned)
+		end
 		local cacheShown = type(store.usage) == "table" and val(store.usage.cacheOnly) == true
 		local replaced = false
 		if usable and (not store.fetching or allowFetch == false)
@@ -2166,8 +2244,8 @@ end
 
 -- Off drops what usage tracking showed and ignores the helpers still running. On
 -- starts over as a load does: a cache read now, which fetches when the cache is stale.
--- While a dropped fetch still runs it blocks a new one: that read then only
--- shows the cache, and a later tick fetches.
+-- While a dropped fetch still runs, that read only shows the cache and a fetch
+-- follows the dropped one.
 store.usageSwitched = function()
 	store.usageGeneration += 1
 	store.usageError = nil
@@ -2175,7 +2253,12 @@ store.usageSwitched = function()
 	store.usageAt = 0
 	if setting("usage") then
 		store.cacheReadAt = os.time()
-		readUsageCache(if store.fetching then false else nil)
+		if store.fetching then
+			store.fetchQueued = store.fetchQueued ~= false
+			readUsageCache(false)
+		else
+			readUsageCache()
+		end
 	else
 		store.usage = nil
 		for _, b in blocks do
@@ -3693,7 +3776,7 @@ local function dockView(b: Block, now: number): Node
 	if b.tab == "usage" then
 		local snap = store.usage
 		local at = math.max(store.usageAt, measuredAt(snap))
-		if store.fetching and #setting("providers") > 0 then
+		if store.fetching and store:anyProvider() then
 			table.insert(segs, seg("fetch", "Refreshing…", { priority = 2 }, { ui.node("spinner", { style = "dots" }) }))
 		elseif at > 0 then
 			table.insert(segs, seg("at", "Updated " .. absoluteTime(at, now), { icon = "clock", priority = 2 }))
@@ -4246,8 +4329,11 @@ tern.block.define("dashboard", {
 		local now = os.time()
 		local main: { Node } = { tabsNode(b) }
 		if b.tab == "usage" then
-			if #setting("providers") == 0 then
-				table.insert(main, ui.node("empty", { key = "state", icon = "gauge", title = "Usage providers are off", text = "Turn providers on in Settings." }, {
+			if not store:anyProvider() then
+				local none = #(store.detected or {}) == 0
+				table.insert(main, ui.node("empty", { key = "state", icon = "gauge",
+					title = if none then "No usage providers detected" else "Usage providers are off",
+					text = if none then "Log in to a provider; it appears here and in Settings." else "Turn providers on in Settings." }, {
 					button("Open settings", "settings", { size = "md", icon = "gear" }),
 				}))
 			elseif store.usageSetup then
@@ -4438,10 +4524,10 @@ local SETTINGS_PAGES = {
 }
 local SETTINGS_LEADS = {
 	usage = "Choose the details shown in the Usage tab. Changes save immediately.",
-	providers = "Choose which providers appear in usage and the widget bar. Credentials stay in ~/.codexbar/config.json.",
+	providers = "Every provider you are logged in to appears here: omp's logins, Meridian, ~/.claude, ~/.codex and the keys in ~/.codexbar/config.json. A newly detected one starts on; switch one off to hide it from usage and the widget bar.",
 	agents = "Choose which live agents and recently closed sessions appear.",
 	general = "Usage tracking reads the applet's usage cache. It fetches only after two refresh intervals without a measurement, each provider at most once per interval across Tern daemons and the applet. A live Claude fetch may start a probe session when rate-limited.",
-	about = "CodexBar AgentView brings provider usage and coding-agent sessions to KDE Plasma and Tern. It uses the upstream CodexBar CLI for usage data.",
+	about = "CodexBar AgentView brings provider usage and coding-agent sessions to KDE Plasma and Tern. It reads usage from omp and the upstream CodexBar CLI.",
 }
 local SETTINGS_ROWS: { any } = {
 	{ id = "forecast", page = "usage", section = "Details", label = "Codex reset forecast",
@@ -4457,14 +4543,6 @@ local SETTINGS_ROWS: { any } = {
 	{ id = "composite7d", page = "usage", section = "Several accounts", label = "Codex combined weekly window",
 		hint = "Show a plan-weighted total across current Codex accounts." },
 }
-for _, provider in PROVIDER_ORDER do
-	table.insert(SETTINGS_ROWS, {
-		id = "provider." .. provider, provider = provider, page = "providers", section = "Usage providers",
-		label = PROVIDER_NAMES[provider],
-		hint = if provider == "typesafe" then "Balance only. Configure its cookie source in the CodexBar CLI credentials file."
-			else "Use the shared provider cache and existing authentication.",
-	})
-end
 for _, row in {
 	{ id = "includeNonTern", page = "agents", section = "Session visibility", label = "Include non-Tern agents",
 		hint = "Show agents from other recognized hosts in Agents and History on Linux and macOS. Focus requires a supported host route." },
@@ -4474,6 +4552,8 @@ for _, row in {
 		hint = "Show 10 to 1000 same-boot exits. Sessions ended by a reboot are not limited, and a filter searches every exit kept.", kind = "number" },
 	{ id = "usage", page = "general", section = "Usage", label = "Usage tracking",
 		hint = "Fetch and show provider usage: the Usage tab and the usage widgets. Off runs no CodexBar fetch; Agents, Waiting and History stay." },
+	{ id = "ompUsage", page = "general", section = "Usage", label = "Usage from omp",
+		hint = "Read Claude, Codex, z.ai and OpenCode Go from omp first. The CodexBar CLI serves the other providers, and these when omp is missing or has no reading. Off uses the CodexBar CLI only." },
 	{ id = "refreshSeconds", page = "general", section = "Polling", label = "Usage refresh interval",
 		hint = "60 to 3600 seconds. Set the applet's interval: the plugin fetches after twice this without a reading, and the shared fetch claim allows one fetch per provider per interval.", kind = "number", unit = "s" },
 	{ id = "cliPath", page = "general", section = "CLI", label = "CodexBar executable",
@@ -4502,7 +4582,7 @@ local function rowValue(row: any, defaults: boolean?): any
 		return nil
 	end
 	if row.provider then
-		return table.find(if defaults then DEFAULTS.providers else setting("providers"), row.provider) ~= nil
+		return defaults or not table.find(setting("disabledProviders"), row.provider)
 	end
 	return if defaults then DEFAULTS[row.id] else setting(row.id)
 end
@@ -4561,7 +4641,7 @@ local function saveSetting(b: Settings, row: any, value: any): boolean
 	if row.kind == "action" or row.kind == "info" then
 		return false
 	end
-	local name = if row.provider then "providers" else row.id
+	local name = if row.provider then "disabledProviders" else row.id
 	-- Native prefs pointer Reset decodes JSON null as nil; keyboard Reset uses the sentinel.
 	local reset = value == nil or value == tern.json.null
 	if row.provider then
@@ -4572,17 +4652,14 @@ local function saveSetting(b: Settings, row: any, value: any): boolean
 			b.cx:toast("error", "CodexBar AgentView: invalid provider setting")
 			return false
 		end
-		local providers = {}
-		for _, provider in setting("providers") do
-			table.insert(providers, provider)
+		local disabled = table.clone(setting("disabledProviders"))
+		local i = table.find(disabled, row.provider)
+		if not value and not i then
+			table.insert(disabled, row.provider)
+		elseif value and i then
+			table.remove(disabled, i)
 		end
-		local i = table.find(providers, row.provider)
-		if value and not i then
-			table.insert(providers, row.provider)
-		elseif not value and i then
-			table.remove(providers, i)
-		end
-		value = providers
+		value = disabled
 	elseif reset then
 		value = DEFAULTS[name]
 	end
@@ -4594,7 +4671,7 @@ local function saveSetting(b: Settings, row: any, value: any): boolean
 	local old = setting(name)
 	store.writeSetting(name, if reset and not row.provider then nil else parsed)
 	if tern.json.encode(old) ~= tern.json.encode(parsed) then
-		if name == "providers" or name == "cliPath" then
+		if name == "disabledProviders" or name == "cliPath" then
 			-- A path entered for the setup panel is the user's retry: fetch with it now.
 			local retry = name == "cliPath" and store.usageSetup ~= nil
 			-- Pending helpers belong to the selection they started with.
@@ -4606,7 +4683,20 @@ local function saveSetting(b: Settings, row: any, value: any): boolean
 			end
 			store.cacheReadAt = os.time()
 			readUsageCache(false)
-			if retry then
+			-- The running fetch's answer is dropped: fetch the new selection after it,
+			-- with another CLI anew.
+			if store.fetching then
+				store.fetchQueued = name == "disabledProviders" and store.fetchQueued ~= false
+			elseif retry then
+				fetchUsage()
+			end
+		elseif name == "ompUsage" then
+			-- The cache and a running fetch hold the other source's reading: drop
+			-- that answer and fetch with the new source, after the running one.
+			store.usageGeneration += 1
+			if store.fetching then
+				store.fetchQueued = false
+			else
 				fetchUsage()
 			end
 		elseif name == "refreshSeconds" then
@@ -4783,6 +4873,64 @@ function prefs.loadCompanions()
 		end
 		renderAll()
 	end)
+end
+
+-- Takes an answer's `detected` providers: the enabled set and the Providers page's rows,
+-- one per detected provider in its order, follow them. An answer without the field keeps
+-- the last, and so does one from a helper spawned before the last one taken (`spawned`).
+function prefs.noteDetected(data: any, spawned: number)
+	local list = val(data.detected)
+	if type(list) ~= "table" or spawned < store.detectedSeq then
+		return
+	end
+	store.detectedSeq = spawned
+	local detected = {}
+	for _, p in list do
+		local id = if type(p) == "table" then str(p.id) else ""
+		if string.find(id, "^[%w._-]+$") then
+			local name = str(p.name)
+			table.insert(detected, { id = id, name = if name ~= "" then name else id })
+		end
+	end
+	local last = store.detected
+	if last and #last == #detected then
+		local same = true
+		for i, p in detected do
+			if last[i].id ~= p.id or last[i].name ~= p.name then
+				same = false
+				break
+			end
+		end
+		if same then
+			return
+		end
+	end
+	store.detected = detected
+	for i = #SETTINGS_ROWS, 1, -1 do
+		local row = SETTINGS_ROWS[i]
+		if row.provider then
+			table.remove(SETTINGS_ROWS, i)
+			SETTINGS_BY_ID[row.id] = nil
+		end
+	end
+	local at = table.find(SETTINGS_ROWS, SETTINGS_BY_ID.composite7d) :: number
+	for i, p in detected do
+		local row = {
+			id = "provider." .. p.id, provider = p.id, page = "providers", section = "Usage providers",
+			label = store:providerName(p.id),
+			hint = ({
+				claude = "From Meridian, else omp's logins, else ~/.claude through the CodexBar CLI.",
+				codex = "From omp's logins, else ~/.codex through the CodexBar CLI, plus Meridian's ChatGPT seats.",
+				zai = "From omp's login, else the API key in ~/.codexbar/config.json or ZAI_API_KEY.",
+				opencodego = "From omp's login, else the API key in ~/.codexbar/config.json.",
+				openrouter = "Balance from the CodexBar CLI; needs a management key in ~/.codexbar/config.json.",
+				kilo = "Credit balance from the CodexBar CLI; needs an API key in ~/.codexbar/config.json.",
+				typesafe = "Credit balance from the CodexBar CLI; needs a cookie header in ~/.codexbar/config.json.",
+			})[p.id] or "From omp's login.",
+		}
+		SETTINGS_BY_ID[row.id] = row
+		table.insert(SETTINGS_ROWS, at + i, row)
+	end
 end
 
 -- The update check ----------------------------------------------------------

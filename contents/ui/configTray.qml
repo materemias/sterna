@@ -26,12 +26,32 @@ Item {
     property bool initialized: false
     property string activeCommand: ""
     property string activeCliPath: ""
+    // [{ id, name }] the helper detects; null until it answers, when every
+    // known provider keeps its meters.
+    property var detected: null
+    readonly property var disabledProviders: Plasmoid.configuration.disabledProviders || []
+    readonly property var _knownProviders: ["claude", "codex", "zai", "opencodego",
+        "openrouter", "kilo", "typesafe"]
+    // Detected providers this page has no own meters for.
+    readonly property var genericProviders: (detected || []).filter(function (p) {
+        return _knownProviders.indexOf(p.id) < 0 && disabledProviders.indexOf(p.id) < 0
+    })
+    readonly property var _genericWindows: [
+        { id: "primary", text: "Primary window" },
+        { id: "secondary", text: "Secondary window" },
+        { id: "tertiary", text: "Tertiary window" }
+    ]
+    function _shown(providerId) {
+        if (disabledProviders.indexOf(providerId) >= 0) return false
+        return detected === null || detected.some(function (p) { return p.id === providerId })
+    }
     readonly property string cliPath: Command.cliPath(cfg_cliPath)
     onCliPathChanged: {
         if (!initialized) return
         accounts = { claude: [], codex: [] }
         accountsError = ""
         accountsLoading = true
+        detected = null
         loadAccounts()
     }
     readonly property string fetchScriptPath: Command.localPath(
@@ -318,6 +338,9 @@ Item {
             }
             try {
                 var parsed = JSON.parse(stdout)
+                root.detected = Array.isArray(parsed.detected)
+                    ? parsed.detected.filter(function (p) { return p && typeof p.id === "string" && p.id })
+                    : null
                 if (parsed.fatal) {
                     root.accounts = { claude: [], codex: [] }
                     root.accountsError = parsed.fatal.message || "Could not read accounts"
@@ -350,7 +373,8 @@ Item {
         root.activeCliPath = root.cliPath
         root.activeCommand = "python3 " + Command.shellQuote(root.fetchScriptPath)
             + " --cli-path " + Command.shellQuote(root.activeCliPath)
-            + " --providers claude,codex --cache-only"
+            + " --exclude-providers '' --cache-only --usage-source "
+            + (Plasmoid.configuration.ompUsage === false ? "codexbar" : "omp")
         accountsRunner.run(root.activeCommand)
     }
 
@@ -382,10 +406,12 @@ Item {
             AccountMeters {
                 Kirigami.FormData.label: "Claude:"
                 providerId: "claude"
+                visible: root._shown("claude")
             }
             AccountMeters {
                 Kirigami.FormData.label: "Codex:"
                 providerId: "codex"
+                visible: root._shown("codex")
             }
 
             QQC2.Label {
@@ -400,24 +426,47 @@ Item {
                 Kirigami.FormData.label: "z.ai:"
                 key: "zai:primary"
                 text: "5h window"
+                visible: root._shown("zai")
             }
-            MeterCheck { key: "zai:secondary"; text: "Monthly" }
+            MeterCheck { key: "zai:secondary"; text: "Monthly"; visible: root._shown("zai") }
             MeterCheck {
                 Kirigami.FormData.label: "OpenCode Go:"
                 key: "opencodego:primary"
                 text: "5h window"
+                visible: root._shown("opencodego")
             }
-            MeterCheck { key: "opencodego:secondary"; text: "7d weekly" }
-            MeterCheck { key: "opencodego:tertiary"; text: "Monthly" }
+            MeterCheck { key: "opencodego:secondary"; text: "7d weekly"; visible: root._shown("opencodego") }
+            MeterCheck { key: "opencodego:tertiary"; text: "Monthly"; visible: root._shown("opencodego") }
             MeterCheck {
                 Kirigami.FormData.label: "OpenRouter:"
                 key: "openrouter:primary"
                 text: "credit usage"
+                visible: root._shown("openrouter")
             }
             MeterCheck {
                 Kirigami.FormData.label: "Kilo:"
                 key: "kilo:primary"
                 text: "credit usage"
+                visible: root._shown("kilo")
+            }
+            Repeater {
+                model: root.genericProviders
+                delegate: ColumnLayout {
+                    id: genericGroup
+                    required property var modelData
+                    Kirigami.FormData.label: (genericGroup.modelData.name || genericGroup.modelData.id) + ":"
+                    spacing: 0
+
+                    Repeater {
+                        model: root._genericWindows
+                        delegate: MeterCheck {
+                            id: genericWindow
+                            required property var modelData
+                            key: genericGroup.modelData.id + ":" + genericWindow.modelData.id
+                            text: genericWindow.modelData.text
+                        }
+                    }
+                }
             }
 
             QQC2.ComboBox {

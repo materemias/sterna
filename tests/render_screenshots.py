@@ -102,8 +102,18 @@ HELPERS = """colorFor relativeMs _monthDay _absoluteTime _forecastTimeLeft
 _forecastPercent codexForecastState formatCodexForecast formatCodexForecastIncident
 formatCodexForecastAlert formatResetCredits formatReset
 windowSpanMs planWeight compositeStats _compositeWindow compositeRecord
-windowLabel providerRotation accountAvailabilityIndicator providerDisplayName agentStateColor cwdLabel ageFrom
+windowLabel providerRotation accountAvailabilityIndicator providerDisplayName providerName providerIcon
+providerEnabled agentStateColor cwdLabel ageFrom
 historyLaunchAllowed launchHost canTeleport modelTint""".split()
+# The detected-provider state main.qml takes from a helper answer: every known provider, all on.
+PROVIDER_STATE = """property var detectedProviders: %s
+    property var disabledProviders: []
+    property var enabledProviders: detectedProviders.map(function(p) { return p.id })
+    property var providerNames: ({})
+    property bool providersSelected: true""" % json.dumps([
+    {"id": "claude", "name": "Claude"}, {"id": "codex", "name": "Codex"}, {"id": "zai", "name": "z.ai"},
+    {"id": "opencodego", "name": "OpenCode Go"}, {"id": "openrouter", "name": "OpenRouter"},
+    {"id": "kilo", "name": "Kilo"}, {"id": "typesafe", "name": "TypeSafe"}])
 
 
 def display_helpers(names=HELPERS):
@@ -115,11 +125,13 @@ def display_helpers(names=HELPERS):
         if not match:
             raise RuntimeError(f"Display helper missing: {name}")
         functions.append(match.group(0))
-    for name in ("forecastLikelyPercent", "_codexPlanWeight", "_allowanceUnit", "historyLaunchCooldownMs"):
+    for name in ("forecastLikelyPercent", "_codexPlanWeight", "_allowanceUnit", "historyLaunchCooldownMs",
+                 "_providerIcons"):
         match = re.search(r"^    readonly property [^\n]+ " + re.escape(name) + r": [^\n]+", source, re.M)
         if not match:
             raise RuntimeError(f"Display constant missing: {name}")
         functions.append(match.group(0))
+    functions.append(PROVIDER_STATE)
     return "\n".join(functions)
 
 

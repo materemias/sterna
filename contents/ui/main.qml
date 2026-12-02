@@ -161,6 +161,13 @@ PlasmoidItem {
         root.resetUsage()
         if (!root.cacheRestoring && !root.loading) Qt.callLater(root.refresh)
     }
+    readonly property string usageSource: Plasmoid.configuration.ompUsage === false ? "codexbar" : "omp"
+    onUsageSourceChanged: {
+        // A fetch in flight read the other source: drop its result, and its
+        // completion starts the refresh (runner) when one is running.
+        root.backendGeneration++
+        if (!root.cacheRestoring && !root.loading) Qt.callLater(root.refresh)
+    }
     function emptySnapshot(updatedAt) {
         return {
             updatedAt: updatedAt, providers: [], fatal: null, forecast: null,
@@ -176,30 +183,61 @@ PlasmoidItem {
         root.ompModeNotificationState = null
         root.lastError = ""
     }
-    readonly property bool codexForecastEnabled:
-        Plasmoid.configuration.enableCodex !== false
+    readonly property bool codexForecastEnabled: root.providerEnabled("codex")
         && Plasmoid.configuration.showCodexResetForecast !== false
     readonly property bool showRecentUsage: Plasmoid.configuration.showRecentUsage !== false
     // Tests assign it to poll below the settings' 10 s floor.
     property int refreshMs: Math.max(10, Plasmoid.configuration.refreshSeconds || 30) * 1000
+    // [{ id, name }] from the helper's latest answer, in display order:
+    // Claude → Codex → z.ai → OpenCode Go → OpenRouter → Kilo → TypeSafe, then
+    // the rest by name (preserved in tray rings, popup sections, tooltip,
+    // settings). null until an answer names them.
+    property var detectedProviders: null
+    readonly property var disabledProviders: Plasmoid.configuration.disabledProviders || []
     readonly property var enabledProviders: {
-        // Display order: Claude → Codex → z.ai → OpenCode Go → OpenRouter → Kilo → TypeSafe
-        // (preserved in tray rings, popup sections, tooltip, settings).
+        var detected = root.detectedProviders || []
         var ids = []
-        if (Plasmoid.configuration.enableClaude)     ids.push("claude")
-        if (Plasmoid.configuration.enableCodex)      ids.push("codex")
-        if (Plasmoid.configuration.enableZai)        ids.push("zai")
-        if (Plasmoid.configuration.enableOpenCodeGo) ids.push("opencodego")
-        if (Plasmoid.configuration.enableOpenRouter) ids.push("openrouter")
-        if (Plasmoid.configuration.enableKilo)       ids.push("kilo")
-        if (Plasmoid.configuration.enableTypeSafe)   ids.push("typesafe")
+        for (var i = 0; i < detected.length; i++) {
+            if (root.disabledProviders.indexOf(detected[i].id) < 0) ids.push(detected[i].id)
+        }
         return ids
     }
+    readonly property var providerNames: {
+        var names = {}
+        var detected = root.detectedProviders || []
+        for (var i = 0; i < detected.length; i++) names[detected[i].id] = detected[i].name
+        return names
+    }
+    // Until an answer names the detected providers, each one not switched
+    // off counts as on.
+    readonly property bool providersSelected:
+        root.detectedProviders === null || root.enabledProviders.length > 0
+    function providerEnabled(id) {
+        return root.detectedProviders === null ? root.disabledProviders.indexOf(id) < 0
+            : root.enabledProviders.indexOf(id) >= 0
+    }
+    function providerName(id) {
+        return root.providerNames[id] || id
+    }
+    function adoptDetected(detected) {
+        var valid = []
+        for (var i = 0; i < detected.length; i++) {
+            var p = detected[i]
+            if (!p || typeof p.id !== "string" || !p.id) continue
+            valid.push({ id: p.id, name: typeof p.name === "string" && p.name ? p.name : p.id })
+        }
+        if (JSON.stringify(valid) !== JSON.stringify(root.detectedProviders))
+            root.detectedProviders = valid
+    }
     onEnabledProvidersChanged: {
-        if (root.enabledProviders.indexOf("claude") < 0) {
+        var providers = root.snapshot.providers || []
+        var kept = providers.filter(function(record) { return root.providerEnabled(record.id) })
+        if (kept.length !== providers.length)
+            root.snapshot = Object.assign({}, root.snapshot, { providers: kept })
+        if (!root.providerEnabled("claude")) {
             root.snapshot = Object.assign({}, root.snapshot, { claudeRotation: null })
         }
-        if (root.enabledProviders.indexOf("codex") < 0) {
+        if (!root.providerEnabled("codex")) {
             root.snapshot = Object.assign({}, root.snapshot, { codexRotation: null })
             root.ompModeNotificationState = Notifications.ompMode(
                 root.ompModeNotificationState, null, false).state
@@ -239,14 +277,18 @@ PlasmoidItem {
     // and time-left columns. PC3.Label inside Plasma's tooltip honours this.
     toolTipTextFormat: Text.RichText
     // Tooltip stays focused on the recurring usage windows users actually
-    // watch: Claude 5h+7d, Codex 5h+7d, z.ai 5h+monthly, OpenCode Go 5h+7d.
+    // watch: Claude 5h+7d, Codex 5h+7d, z.ai 5h+monthly, OpenCode Go 5h+7d,
+    // and the two shortest windows of any other provider.
     // Extras (Sonnet, Claude Design, Routines) and balance-only providers (OpenRouter, Kilo, TypeSafe)
     // are intentionally omitted — they're available in the popup.
     readonly property var _tooltipSlots: ({
         claude: ["primary", "secondary"],
         codex:  ["primary", "secondary"],
         zai:    ["primary", "secondary"],
-        opencodego: ["primary", "secondary"]
+        opencodego: ["primary", "secondary"],
+        openrouter: [],
+        kilo: [],
+        typesafe: []
     })
     toolTipSubText: {
         var arr = root.snapshot.providers || []
@@ -269,9 +311,9 @@ PlasmoidItem {
         var claudeAccounts = arr.filter(function(r) { return r && r.id === "claude" }).length
         for (var i = 0; i < arr.length; i++) {
             var rec = arr[i]
-            var allowedSlots = root._tooltipSlots[rec.id]
-            if (!allowedSlots) continue
-            var name = labels[rec.id] || rec.id
+            var allowedSlots = root._tooltipSlots[rec.id] || ["primary", "secondary"]
+            if (allowedSlots.length === 0) continue
+            var name = labels[rec.id] || root.providerName(rec.id)
             if (rec.accountEmail && (rec.id === "codex" || (rec.id === "claude" && claudeAccounts > 1))) {
                 var account = Filter.escape(root.accountDisplayName(rec))
                 name += " · " + account
@@ -414,9 +456,10 @@ PlasmoidItem {
                         })) {
                     throw new Error("fetcher returned an invalid provider snapshot")
                 }
+                if (Array.isArray(parsed.detected)) root.adoptDetected(parsed.detected)
                 // Settings may have changed while the helper was running.
                 parsed.providers = parsed.providers.filter(function(record) {
-                    return root.enabledProviders.indexOf(record.id) >= 0
+                    return root.providerEnabled(record.id)
                 })
                 var error = parsed.fatal ? parsed.fatal.message || "fetch failed"
                     : exitCode !== 0 ? stderr || "fetch failed (exit " + exitCode + ")" : ""
@@ -431,13 +474,13 @@ PlasmoidItem {
                             && root.snapshot.cliVersion.trim())
                         parsed.cliVersion = root.snapshot.cliVersion
                 }
-                if (!current || root.enabledProviders.indexOf("claude") < 0) parsed.claudeRotation = null
-                if (!current || root.enabledProviders.indexOf("codex") < 0) parsed.codexRotation = null
+                if (!current || !root.providerEnabled("claude")) parsed.claudeRotation = null
+                if (!current || !root.providerEnabled("codex")) parsed.codexRotation = null
                 // The helper owns credential and cache-age validation, including empty results.
                 root.snapshot = parsed
                 if (kind !== "recovery-cache") root.lastError = error
-                var result = Notifications.usage(root.usageNotificationState,
-                    parsed.providers, Date.now(), current && root.usageNotificationsEnabled)
+                var result = Notifications.usage(root.usageNotificationState, parsed.providers,
+                    Date.now(), current && root.usageNotificationsEnabled, root.providerNames)
                 root.usageNotificationState = result.state
                 root.dispatchNotifications(result.events)
                 var modeResult = Notifications.ompMode(root.ompModeNotificationState,
@@ -449,7 +492,7 @@ PlasmoidItem {
                 root.snapshot = root.emptySnapshot("")
                 root.ompModeNotificationState = Notifications.ompMode(
                     root.ompModeNotificationState, null, false).state
-                if (kind === "fresh" && root.enabledProviders.length > 0) {
+                if (kind === "fresh" && root.providersSelected) {
                     // A transport failure cannot prove that in-memory credentials are still current.
                     root.fetchProviders("recovery-cache")
                     return
@@ -1073,13 +1116,8 @@ PlasmoidItem {
 
     function refresh(automatic = false) {
         if (!root.usageEnabled || root.cacheRestoring || root.loading) return
-        if (root.enabledProviders.length === 0) {
-            root.snapshot = root.emptySnapshot(new Date().toISOString())
-            root.usageNotificationState = {}
-            root.ompModeNotificationState = Notifications.ompMode(
-                root.ompModeNotificationState, null, false).state
-            return
-        }
+        // With every detected provider switched off the helper measures
+        // nothing and only reports `detected`.
         root.fetchProviders("fresh", automatic)
     }
 
@@ -1091,7 +1129,8 @@ PlasmoidItem {
         root.fetchGeneration = root.backendGeneration
         var cmd = "python3 " + Command.shellQuote(root.scriptPath)
             + " --cli-path " + Command.shellQuote(root.cliPath)
-            + " --providers " + Command.shellQuote(root.enabledProviders.join(","))
+            + " --exclude-providers " + Command.shellQuote(root.disabledProviders.join(","))
+            + " --usage-source " + root.usageSource
         if (kind !== "fresh") {
             cmd += " --cache-only"
         } else {
@@ -1147,7 +1186,22 @@ PlasmoidItem {
         // (Plasma 6 / Qt 6 quirk), not a property binding. Super+A toggles
         // the popup via Plasma's default `activated` handler.
         Plasmoid.globalShortcut = "Meta+A"
+        root.migrateProviderSwitches()
         root.fetchProviders("startup-cache")
+    }
+
+    // Once: the old enableClaude … enableTypeSafe switches become disabledProviders.
+    function migrateProviderSwitches() {
+        if (Plasmoid.configuration.providersMigrated === true) return
+        var legacy = { claude: "enableClaude", codex: "enableCodex", zai: "enableZai",
+            opencodego: "enableOpenCodeGo", openrouter: "enableOpenRouter",
+            kilo: "enableKilo", typesafe: "enableTypeSafe" }
+        var disabled = []
+        for (var id in legacy) {
+            if (Plasmoid.configuration[legacy[id]] === false) disabled.push(id)
+        }
+        Plasmoid.configuration.disabledProviders = disabled
+        Plasmoid.configuration.providersMigrated = true
     }
 
     // Bar/ring color. With a settled pace (elapsed share of the window, see
@@ -1528,7 +1582,13 @@ PlasmoidItem {
             kilo: "KILO",
             typesafe: "TYPESAFE"
         }
-        return map[id] || id.toUpperCase()
+        return map[id] || root.providerName(id).toUpperCase()
+    }
+
+    readonly property var _providerIcons: ["claude", "codex", "zai", "opencodego", "openrouter", "kilo", "typesafe"]
+    function providerIcon(id) {
+        return root._providerIcons.indexOf(id) >= 0
+            ? Qt.resolvedUrl("../icons/" + id + ".svg") : "network-server-symbolic"
     }
 
     function agentStateColor(state) {

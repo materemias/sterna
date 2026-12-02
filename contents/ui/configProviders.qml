@@ -4,26 +4,68 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kcmutils as KCM
 import org.kde.plasma.plasmoid
+import "process" as Process
+import "Command.js" as Command
 
 KCM.SimpleKCM {
+    id: page
     // Read, not declared as cfg_enableUsage: Plasma writes back every
     // cfg_ key a page declares, which would undo the popup's switch.
     readonly property bool usageEnabled: Plasmoid.configuration.enableUsage !== false
-    property bool cfg_enableClaude: true
-    property bool cfg_enableCodex: true
+    property var cfg_disabledProviders: []
     property bool cfg_showCodexResetForecast: true
     property bool cfg_showComposite5h: false
     property bool cfg_showComposite7d: true
     property bool cfg_showClaudeComposite5h: true
     property bool cfg_showClaudeComposite7d: true
     property bool cfg_showRecentUsage: true
-    property bool cfg_enableZai: true
-    property bool cfg_enableOpenCodeGo: true
-    property bool cfg_enableOpenRouter: true
-    property bool cfg_enableKilo: true
-    property bool cfg_enableTypeSafe: false
     property bool cfg_usageNotifications: true
     property bool cfg_ompModeNotifications: true
+
+    // [{ id, name }] the helper detects, in display order; null while it runs.
+    property var detected: null
+    property string detectError: ""
+    readonly property string fetchScriptPath: Command.localPath(
+        Qt.resolvedUrl("../scripts/codexbar_fetch.py"))
+
+    function providerEnabled(id) {
+        return (cfg_disabledProviders || []).indexOf(id) < 0
+    }
+    function setProviderEnabled(id, on) {
+        var current = (cfg_disabledProviders || []).slice()
+        var index = current.indexOf(id)
+        if (on && index >= 0) current.splice(index, 1)
+        if (!on && index < 0) current.push(id)
+        cfg_disabledProviders = current
+    }
+
+    // A cache read only checks local files: opening this page starts no fetch.
+    Process.CommandRunner {
+        id: detectRunner
+        timeoutMs: 30000
+        onFinished: function(command, exitCode, standardOutput, standardError) {
+            try {
+                var parsed = JSON.parse(standardOutput.trim())
+                page.detected = (Array.isArray(parsed.detected) ? parsed.detected : [])
+                    .filter(function(p) { return p && typeof p.id === "string" && p.id })
+                page.detectError = ""
+            } catch (err) {
+                page.detected = []
+                page.detectError = standardError.trim() || "Could not read the detected providers"
+            }
+        }
+    }
+
+    Component.onCompleted: {
+        if (!page.usageEnabled) {
+            page.detected = []
+            return
+        }
+        detectRunner.run("python3 " + Command.shellQuote(page.fetchScriptPath)
+            + " --cli-path " + Command.shellQuote(Command.cliPath(Plasmoid.configuration.cliPath))
+            + " --exclude-providers '' --cache-only"
+            + " --usage-source " + (Plasmoid.configuration.ompUsage === false ? "codexbar" : "omp"))
+    }
 
     header: Kirigami.InlineMessage {
         visible: !usageEnabled
@@ -98,56 +140,41 @@ KCM.SimpleKCM {
             onToggled: cfg_showRecentUsage = checked
         }
         QQC2.CheckBox {
-            Kirigami.FormData.label: "Claude:"
-            text: "CLI"
-            checked: cfg_enableClaude
-            onToggled: cfg_enableClaude = checked
-        }
-        QQC2.CheckBox {
-            Kirigami.FormData.label: "Codex:"
-            text: "OAuth / CLI"
-            checked: cfg_enableCodex
-            onToggled: cfg_enableCodex = checked
-        }
-        QQC2.CheckBox {
             Kirigami.FormData.label: "Codex forecast:"
             text: "Show reset forecast"
             checked: cfg_showCodexResetForecast
             onToggled: cfg_showCodexResetForecast = checked
         }
-        QQC2.CheckBox {
-            Kirigami.FormData.label: "z.ai:"
-            text: "API (subscription)"
-            checked: cfg_enableZai
-            onToggled: cfg_enableZai = checked
+
+        QQC2.Label {
+            objectName: "providersNote"
+            Kirigami.FormData.label: "Providers:"
+            visible: text.length > 0
+            text: page.detected === null ? "Looking for signed-in providers…"
+                : page.detectError ? page.detectError
+                : page.detected.length === 0
+                    ? "No provider detected yet. Sign in to one, and it appears here switched on."
+                : ""
+            color: page.detectError ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
+            wrapMode: Text.WordWrap
+            Layout.fillWidth: true
+            opacity: page.detectError ? 1.0 : 0.7
         }
-        QQC2.CheckBox {
-            Kirigami.FormData.label: "OpenCode Go:"
-            text: "Local usage history"
-            checked: cfg_enableOpenCodeGo
-            onToggled: cfg_enableOpenCodeGo = checked
-        }
-        QQC2.CheckBox {
-            Kirigami.FormData.label: "OpenRouter:"
-            text: "API"
-            checked: cfg_enableOpenRouter
-            onToggled: cfg_enableOpenRouter = checked
-        }
-        QQC2.CheckBox {
-            Kirigami.FormData.label: "Kilo:"
-            text: "API"
-            checked: cfg_enableKilo
-            onToggled: cfg_enableKilo = checked
-        }
-        QQC2.CheckBox {
-            Kirigami.FormData.label: "TypeSafe:"
-            text: "Console cookie (manual)"
-            checked: cfg_enableTypeSafe
-            onToggled: cfg_enableTypeSafe = checked
+        Repeater {
+            model: page.detected || []
+            delegate: QQC2.CheckBox {
+                required property var modelData
+                required property int index
+                objectName: "provider:" + modelData.id
+                Kirigami.FormData.label: index === 0 ? "Providers:" : ""
+                text: modelData.name || modelData.id
+                checked: page.providerEnabled(modelData.id)
+                onToggled: page.setProviderEnabled(modelData.id, checked)
+            }
         }
 
         QQC2.Label {
-            text: "Disabled providers are skipped during the polling refresh and hidden from the popup, tray, and tooltip."
+            text: "Only providers you are signed in to (or have configured) are listed; a newly detected one starts switched on. Switched-off providers are skipped during the polling refresh and hidden from the popup, tray, and tooltip."
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
             opacity: 0.55

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Features
+
+- Claude, Codex, z.ai and OpenCode Go usage comes from omp first, the CodexBar CLI as fallback.
+- Settings list only the usage providers that are logged in, including any omp reports.
+
+### Docs
+
+- The README links one page each for Agents and History, Set sessions aside and Usage.
+
 ## 1.0.2 (2026-11-26)
 
 ### Features

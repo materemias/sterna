@@ -289,9 +289,12 @@ Item {
                     opacity: 0.7
                     visible: (root.snapshot.providers || []).length === 0
                         && !root.lastError && !root.snapshot.fatal
-                    text: root.loading ? "Loading…"
+                    text: root.detectedProviders && root.detectedProviders.length === 0
+                        ? "No usage provider detected. Sign in to one to see its usage here."
+                        : !root.providersSelected ? "No providers enabled. Open Settings to enable some."
+                        : root.loading ? "Loading…"
                         : root.snapshot.cacheOnly ? "No saved usage yet."
-                        : "No providers enabled. Open Settings to enable some."
+                        : "No usage reported yet."
                 }
 
                 // One card per provider; consecutive Codex accounts, and
@@ -344,7 +347,7 @@ Item {
                             spacing: Kirigami.Units.smallSpacing
 
                             Kirigami.Icon {
-                                source: Qt.resolvedUrl("../icons/" + providerCard.modelData.id + ".svg")
+                                source: root.providerIcon(providerCard.modelData.id)
                                 implicitWidth: Kirigami.Units.iconSizes.smallMedium
                                 implicitHeight: Kirigami.Units.iconSizes.smallMedium
                                 Layout.alignment: Qt.AlignVCenter

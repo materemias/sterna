@@ -9,6 +9,10 @@
             <label>Track provider usage: run the codexbar fetch helper and show usage in the popup, panel and tooltip</label>
             <default>true</default>
         </entry>
+        <entry name="ompUsage" type="Bool">
+            <label>Read Claude, Codex, z.ai and OpenCode Go usage from omp first; off uses the codexbar CLI only</label>
+            <default>true</default>
+        </entry>
         <entry name="cliPath" type="String">
             <label>Path to the codexbar CLI binary</label>
             <default>/usr/bin/codexbar</default>
@@ -70,6 +74,14 @@
             <default>true</default>
         </entry>
         <entry name="enableTypeSafe" type="Bool">
+            <default>false</default>
+        </entry>
+        <entry name="disabledProviders" type="StringList">
+            <label>Detected usage providers switched off (provider ids)</label>
+            <default></default>
+        </entry>
+        <entry name="providersMigrated" type="Bool">
+            <label>The legacy enableClaude … enableTypeSafe switches were moved into disabledProviders</label>
             <default>false</default>
         </entry>
         <entry name="compactStyle" type="Int">

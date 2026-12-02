@@ -128,6 +128,15 @@ class IsolatedUsageTestCase(unittest.TestCase):
         })
         environment.start()
         self.addCleanup(environment.stop)
+        # Keys in the machine's environment would count as provider logins.
+        for names in fetch.USAGE_CREDENTIAL_ENV.values():
+            for name in names:
+                if name != "MERIDIAN_PORT":
+                    fetch.os.environ.pop(name, None)
+        # The machine's own omp would serve its accounts; OmpUsageTests installs a fake one.
+        self.no_omp = mock.patch.object(fetch, "_omp_path", return_value=None)
+        self.no_omp.start()
+        self.addCleanup(self.no_omp.stop)
 
 
 class ProviderFailureTests(IsolatedUsageTestCase):
@@ -180,6 +189,415 @@ class ProviderFailureTests(IsolatedUsageTestCase):
                         ["--cli-path", TRUE_EXECUTABLE, f"--timeout={value}"]
                     )
                 self.assertEqual(raised.exception.code, 2)
+
+
+def omp_limit(limit_id: str, used: float | None, window: dict | None = None, label: str = "") -> dict:
+    amount = {"unit": "percent"} if used is None else {"usedFraction": used, "unit": "percent"}
+    return {"id": limit_id, "label": label, "window": window or {}, "amount": amount}
+
+
+class OmpUsageTests(IsolatedUsageTestCase):
+    """omp serves Claude, Codex, z.ai and OpenCode Go; the CLI the rest and any omp lacks."""
+
+    HOUR_MS = 3_600_000
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.no_omp.stop()
+        self.now_ms = int(time.time() * 1000)
+        self.cli = fake_program(self.home / "codexbar", (
+            "import json, pathlib, sys\n"
+            "if '--provider' in sys.argv:\n"
+            "    provider = sys.argv[sys.argv.index('--provider') + 1]\n"
+            f"    with open({str(self.home / 'cli-calls')!r}, 'a') as calls:\n"
+            "        calls.write(provider + '\\n')\n"
+            "    print(json.dumps({'usage': {'accountEmail': 'cli@example.com',\n"
+            "                                'primary': {'usedPercent': 7, 'windowMinutes': 300}}}))\n"
+        ))
+        omp_bin = self.home / "omp-bin"
+        omp_bin.mkdir()
+        self.omp_bin = str(omp_bin)
+        fake_program(omp_bin / "omp", (
+            "import pathlib, sys\n"
+            f"home = pathlib.Path({str(self.home)!r})\n"
+            "with open(home / 'omp-calls', 'a') as calls:\n"
+            "    calls.write(' '.join(sys.argv[1:]) + '\\n')\n"
+            "report = home / ('omp-accounts.json' if 'accounts' in sys.argv else 'omp.json')\n"
+            "if not report.exists():\n"
+            "    sys.exit(1)\n"
+            "print(report.read_text())\n"
+        ))
+        # Only the fake: the machine's own omp must not be found.
+        fetch.os.environ["PATH"] = self.omp_bin
+        # Meridian is not running.
+        offline = mock.patch.object(fetch, "_read_http_body", side_effect=OSError("Meridian offline"))
+        offline.start()
+        self.addCleanup(offline.stop)
+
+    def window(self, hours: int, reset_in_hours: float, with_duration: bool = True, window_id: str = "") -> dict:
+        window = {"id": window_id or f"{hours}h", "resetsAt": self.now_ms + int(reset_in_hours * self.HOUR_MS)}
+        if with_duration:
+            window["durationMs"] = hours * self.HOUR_MS
+        return window
+
+    def serve(self, reports: list[dict], without_usage: list[dict] | None = None) -> None:
+        (self.home / "omp.json").write_text(json.dumps({
+            "generatedAt": self.now_ms, "reports": reports,
+            "accountsWithoutUsage": without_usage or [], "disabledCredentials": [],
+        }))
+
+    def list_logins(self, *providers: str) -> None:
+        """omp's OAuth logins, as `omp usage accounts --json` lists them."""
+        (self.home / "omp-accounts.json").write_text(json.dumps({"accounts": [
+            {"provider": provider, "identityKey": f"{provider}-{index}"}
+            for index, provider in enumerate(providers)]}))
+
+    def omp_runs(self, *arguments: str) -> int:
+        calls = self.home / "omp-calls"
+        lines = calls.read_text().splitlines() if calls.exists() else []
+        return lines.count(" ".join([*arguments, "--json", "--no-extensions"]))
+
+    def codex_report(self, email: str, limits: list[dict], **extra) -> dict:
+        return {"provider": "openai-codex", "fetchedAt": self.now_ms, "limits": limits,
+                "metadata": {"email": email, "planType": "plus"}, **extra}
+
+    def by_id(self, payload: dict) -> dict[str, list[dict]]:
+        records: dict[str, list[dict]] = {}
+        for record in payload["providers"]:
+            records.setdefault(record["id"], []).append(record)
+        return records
+
+    def cli_calls(self) -> list[str]:
+        calls = self.home / "cli-calls"
+        return calls.read_text().split() if calls.exists() else []
+
+    def test_omp_serves_its_providers_and_the_cli_the_rest(self) -> None:
+        expiry = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=5)
+        self.serve([
+            self.codex_report("plus@example.com", [
+                omp_limit("openai-codex:primary", 0.25, self.window(5, 2)),
+                omp_limit("openai-codex:secondary", 0.5, self.window(168, 100)),
+                omp_limit("openai-codex:base-model-inference:primary", 0.1, self.window(168, 100),
+                          "7 days (GPT Reserve)"),
+                omp_limit("openai-codex:spark:primary", 0.9, self.window(5, 2)),
+                omp_limit("openai-codex:spend-cap", 0.3),
+            ], resetCredits={"availableCount": 2, "credits": [
+                {"status": "available", "expiresAt": expiry.isoformat()},
+                {"status": "available", "expiresAt": (expiry + dt.timedelta(days=9)).isoformat()},
+                {"status": "redeemed", "expiresAt": (expiry - dt.timedelta(days=1)).isoformat()},
+            ]}),
+            # Its only window is the weekly one, still named primary.
+            {**self.codex_report("pro@example.com", [
+                omp_limit("openai-codex:primary", 0.0, self.window(168, 50))]),
+             "metadata": {"email": "pro@example.com", "planType": "pro"}},
+            {"provider": "zai", "fetchedAt": self.now_ms, "metadata": {"planType": "lite"}, "limits": [
+                omp_limit("zai:tokens:5h", 0.1, self.window(5, 0, window_id="5h") | {"resetsAt": None}),
+                omp_limit("zai:features:zread:1mo", 0.2, self.window(720, 300, window_id="1mo")),
+            ]},
+            {"provider": "opencode-go", "fetchedAt": self.now_ms, "metadata": {}, "limits": [
+                omp_limit("rolling-5h", 0.0, self.window(5, 3)),
+                omp_limit("weekly", 0.01, self.window(168, 90)),
+                # A calendar month, not 30 days.
+                omp_limit("monthly", 0.09, self.window(744, 400, window_id="monthly")),
+            ]},
+            {"provider": "anthropic", "fetchedAt": self.now_ms, "limits": [
+                omp_limit("anthropic:5h", 0.04, self.window(5, 1)),
+                omp_limit("anthropic:7d", 0.3, self.window(168, 20)),
+                omp_limit("anthropic:7d:sonnet", 0.05, self.window(168, 20)),
+                omp_limit("anthropic:7d:fable", 0.02, self.window(168, 20)),
+                omp_limit("anthropic:7d:cowork", 0.01, self.window(168, 20)),
+                omp_limit("anthropic:7d:oauth-apps", 0.01, self.window(168, 20)),
+                omp_limit("anthropic:extra", 0.5),
+             ], "metadata": {"email": "claude@example.com", "subscriptionPlan": "Max 5x"},
+             "resetCredits": {"credits": [
+                 {"status": "available", "remainingCount": 2, "expiresAt": expiry.isoformat()}]}},
+            {"provider": "anthropic", "fetchedAt": self.now_ms,
+             "limits": [omp_limit("anthropic:5h", 0.5, self.window(5, 1))],
+             "metadata": {"email": "team@example.com", "subscriptionPlan": "Team 5x"},
+             "resetCredits": {"eligible": False, "credits": []}},
+            {"provider": "github-copilot", "fetchedAt": self.now_ms, "limits": [], "metadata": {}},
+        ], without_usage=[{"provider": "openai-codex", "type": "oauth", "email": "gone@example.com"}])
+
+        records = self.by_id(run_main("--providers", "claude,codex,zai,opencodego,kilo", cli=str(self.cli)))
+
+        self.assertEqual(self.cli_calls(), ["kilo"])
+        self.assertEqual(records["kilo"][0]["accountEmail"], "cli@example.com")
+        gone, plus, pro = records["codex"]
+        self.assertEqual((gone["accountEmail"], gone["ok"]), ("gone@example.com", False))
+        self.assertEqual((plus["primary"]["usedPercent"], plus["primary"]["windowMinutes"]), (25.0, 300))
+        self.assertEqual((plus["secondary"]["usedPercent"], plus["secondary"]["windowMinutes"]), (50.0, 10080))
+        self.assertEqual(plus["loginMethod"], "plus")
+        self.assertEqual([(w["id"], w["title"]) for w in plus["extraRateWindows"]],
+                         [("codex-base-model-inference", "GPT Reserve")])
+        self.assertEqual(plus["resetCredits"]["count"], 2)
+        self.assertEqual(fetch._parse_iso(plus["resetCredits"]["soonestExpiresAt"]), expiry)
+        self.assertEqual((pro["primary"], pro["secondary"]["windowMinutes"], pro["loginMethod"]),
+                         (None, 10080, "pro"))
+        [zai] = records["zai"]
+        self.assertEqual((zai["primary"]["usedPercent"], zai["primary"]["resetsAt"]), (10.0, None))
+        self.assertEqual((zai["secondary"]["usedPercent"], zai["secondary"]["windowMinutes"]), (20.0, 43200))
+        [opencodego] = records["opencodego"]
+        self.assertEqual([opencodego[slot]["windowMinutes"] for slot in ("primary", "secondary", "tertiary")],
+                         [300, 10080, 744 * 60])
+        self.assertEqual(opencodego["tertiary"]["usedPercent"], 9.0)
+        claude, team = records["claude"]
+        self.assertEqual((claude["accountEmail"], claude["loginMethod"], claude["planWeight"]),
+                         ("claude@example.com", "Claude Max 5x", 5))
+        self.assertEqual((claude["primary"]["usedPercent"], claude["secondary"]["usedPercent"],
+                          claude["tertiary"]["usedPercent"]), (4.0, 30.0, 5.0))
+        self.assertEqual([(w["id"], w["title"]) for w in claude["extraRateWindows"]],
+                         [("claude-weekly-scoped-fable", "Fable only"), ("claude-routines", "Daily Routines")])
+        self.assertEqual(claude["resetCredits"]["count"], 2)
+        # A 5x Team seat pools as 5 Pro allowances; an ineligible account shows no saved resets.
+        self.assertEqual((team["planWeight"], team["resetCredits"]), (5, None))
+        # One omp run serves every provider.
+        self.assertEqual(self.omp_runs("usage"), 1)
+
+    def test_the_cli_serves_what_omp_cannot(self) -> None:
+        unusable = [self.codex_report("plus@example.com", [omp_limit("openai-codex:primary", None)])]
+        for case, reports, on_path in (
+            ("not installed", None, False),
+            ("failing", None, True),
+            ("no usable account", unusable, True),
+        ):
+            with self.subTest(case):
+                (self.home / "omp.json").unlink(missing_ok=True)
+                (self.home / "cli-calls").unlink(missing_ok=True)
+                if reports is not None:
+                    self.serve(reports)
+                with mock.patch.dict(fetch.os.environ, {
+                    "PATH": self.omp_bin if on_path else str(self.home / "no-omp"),
+                }):
+                    [codex] = run_main("--providers", "codex", cli=str(self.cli))["providers"]
+                self.assertEqual(self.cli_calls(), ["codex"])
+                self.assertEqual((codex["accountEmail"], codex["primary"]["usedPercent"]),
+                                 ("cli@example.com", 7))
+
+    def test_codexbar_source_never_runs_omp(self) -> None:
+        self.serve([self.codex_report("plus@example.com", [omp_limit("openai-codex:primary", 0.25)])])
+        [codex] = run_main("--providers", "codex", "--usage-source", "codexbar",
+                           cli=str(self.cli))["providers"]
+        self.assertEqual(codex["accountEmail"], "cli@example.com")
+        self.assertFalse((self.home / "omp-calls").exists())
+
+    def test_missing_cli_is_not_fatal_while_omp_serves(self) -> None:
+        self.serve([self.codex_report("plus@example.com", [omp_limit("openai-codex:primary", 0.25)])])
+        payload = run_main("--providers", "codex", cli=str(self.home / "removed-cli"))
+        self.assertIsNone(payload["fatal"])
+        self.assertEqual(payload["providers"][0]["accountEmail"], "plus@example.com")
+        (self.home / "omp.json").unlink()
+        fatal = run_main("--providers", "codex", cli=str(self.home / "removed-cli"))["fatal"]
+        self.assertIn("omp served no usage either", fatal["message"])
+
+    def test_a_cli_only_provider_runs_only_omps_login_list(self) -> None:
+        self.serve([self.codex_report("plus@example.com", [omp_limit("openai-codex:primary", 0.25)])])
+        self.list_logins("openai-codex", "github-copilot")
+        (self.home / ".codexbar").mkdir(exist_ok=True)
+        (self.home / ".codexbar/config.json").write_text(json.dumps(
+            {"version": 1, "providers": [{"id": "kilo", "apiKey": "key"}]}))
+        payload = run_main("--providers", "kilo", cli=str(self.cli))
+        # omp's usage run would read every account it has, Codex's too, for nothing shown.
+        self.assertEqual((self.omp_runs("usage"), self.cli_calls()), (0, ["kilo"]))
+        self.assertIn({"id": "github-copilot", "name": "GitHub Copilot"}, payload["detected"])
+
+    def test_only_omp_providers_never_ask_for_the_cli(self) -> None:
+        payload = run_main("--providers", "github-copilot", cli=str(self.home / "removed-cli"))
+        self.assertIsNone(payload["fatal"])
+
+    def copilot_report(self, *limits: dict) -> dict:
+        return {"provider": "github-copilot", "fetchedAt": self.now_ms,
+                "metadata": {"plan": "individual"}, "limits": list(limits)}
+
+    def credits(self, used: float) -> dict:
+        return omp_limit("copilot:premium", used, self.window(720, 300, False, "monthly"), "AI Credits")
+
+    def test_a_provider_only_omp_serves_is_detected_fetched_and_remembered(self) -> None:
+        self.serve([self.copilot_report(self.credits(0.3))])
+        self.list_logins("github-copilot")
+        copilot = [{"id": "github-copilot", "name": "GitHub Copilot"}]
+
+        # Nothing is detected yet, so omp's usage run looks for providers, and the
+        # one it finds is read in the same call.
+        fresh = run_main(cli=str(self.cli))
+        self.assertEqual(self.omp_runs("usage"), 1)
+
+        self.assertEqual(fresh["detected"], copilot)
+        [record] = fresh["providers"]
+        self.assertEqual((record["id"], record["ok"], record["loginMethod"]),
+                         ("github-copilot", True, "individual"))
+        self.assertEqual((record["primary"]["usedPercent"], record["primary"]["windowMinutes"]), (30.0, 43200))
+        self.assertEqual(self.cli_calls(), [])
+        cached = run_main("--cache-only", cli=str(self.cli))
+        self.assertEqual(cached["detected"], copilot)
+        self.assertEqual([(r["id"], r["primary"]["usedPercent"]) for r in cached["providers"]],
+                         [("github-copilot", 30.0)])
+        # A failed usage run keeps what the last one listed, and the last reading.
+        (self.home / "omp.json").unlink()
+        failed = run_main(cli=str(self.cli))
+        self.assertEqual(failed["detected"], copilot)
+        self.assertEqual([(r["id"], r["stale"]) for r in failed["providers"]], [("github-copilot", True)])
+        self.assertEqual(self.cli_calls(), [])
+        # Once omp lists it no more, it is gone.
+        self.serve([])
+        self.list_logins()
+        gone = run_main(cli=str(self.cli))
+        self.assertEqual((gone["detected"], gone["providers"]), ([], []))
+        self.assertEqual(run_main("--cache-only", cli=str(self.cli))["detected"], [])
+
+    def test_excluded_providers_stay_detected_without_records(self) -> None:
+        (self.home / ".codexbar").mkdir()
+        (self.home / ".codexbar/config.json").write_text(json.dumps({"providers": [{"id": "zai", "apiKey": "k"}]}))
+        self.serve([
+            self.copilot_report(self.credits(0.3)),
+            {"provider": "zai", "fetchedAt": self.now_ms, "metadata": {},
+             "limits": [omp_limit("zai:tokens:5h", 0.1, self.window(5, 2))]},
+        ])
+        detected = [{"id": "zai", "name": "z.ai"}, {"id": "github-copilot", "name": "GitHub Copilot"}]
+        for arguments in ((), ("--cache-only",)):
+            with self.subTest(arguments=arguments):
+                payload = run_main("--exclude-providers", "github-copilot", *arguments, cli=str(self.cli))
+                self.assertEqual(payload["detected"], detected)
+                self.assertEqual({r["id"] for r in payload["providers"]}, {"zai"})
+
+    def test_with_every_provider_off_only_omp_logins_are_read(self) -> None:
+        def all_off(*arguments: str, cli: str = str(self.cli)) -> dict:
+            return run_main("--exclude-providers", "opencodego,github-copilot,kimi-code", *arguments, cli=cli)
+
+        def detected(payload: dict) -> list[str]:
+            return [provider["id"] for provider in payload["detected"]]
+
+        # A usage run learns which logins have usage: an API-key provider omp
+        # does not list as a login, and a login (perplexity) without any.
+        self.serve([self.copilot_report(self.credits(0.3)),
+                    {"provider": "opencode-go", "fetchedAt": self.now_ms, "metadata": {},
+                     "limits": [omp_limit("weekly", 0.01, self.window(168, 90))]}])
+        self.list_logins("github-copilot", "perplexity")
+        self.assertEqual(detected(run_main("--providers", "github-copilot", cli=str(self.cli))),
+                         ["opencodego", "github-copilot"])
+        self.assertEqual((self.omp_runs("usage"), self.omp_runs("usage", "accounts")), (1, 1))
+
+        self.list_logins("kimi-code", "perplexity")
+        # Within the interval omp is not read again.
+        claimed = all_off("--min-interval", "60")
+        self.assertTrue(claimed["sharedCache"])
+        self.assertEqual(detected(claimed), ["opencodego", "github-copilot"])
+        self.assertEqual((self.omp_runs("usage"), self.omp_runs("usage", "accounts")), (1, 1))
+        refreshed = all_off()
+        self.assertEqual((detected(refreshed), refreshed["providers"], refreshed["fatal"]),
+                         (["opencodego", "kimi-code"], [], None))
+        self.assertEqual((self.omp_runs("usage"), self.omp_runs("usage", "accounts")), (1, 2))
+        self.assertEqual(detected(all_off("--cache-only")), ["opencodego", "kimi-code"])
+        self.assertEqual(self.cli_calls(), [])
+        # Nothing asked for: a missing CLI is no failure.
+        for arguments in ((), ("--cache-only",)):
+            with self.subTest(arguments=arguments):
+                self.assertIsNone(all_off(*arguments, cli=str(self.home / "removed-cli"))["fatal"])
+        self.assertEqual(self.omp_runs("usage"), 1)
+
+    def test_unknown_provider_windows_fill_slots_shortest_first(self) -> None:
+        record = fetch._omp_record("github-copilot", self.copilot_report(
+            self.credits(0.3),
+            omp_limit("copilot:weekly", 0.2, self.window(168, 50)),
+            omp_limit("copilot:session", 0.1, self.window(5, 2)),
+            omp_limit("copilot:spend", None),
+            omp_limit("copilot:extra", 0.4, self.window(720, 300), "Extra credits"),
+        ))
+        self.assertEqual([record[slot]["usedPercent"] for slot in ("primary", "secondary", "tertiary")],
+                         [10.0, 20.0, 30.0])
+        self.assertEqual([(w["id"], w["title"], w["window"]["usedPercent"]) for w in record["extraRateWindows"]],
+                         [("github-copilot-omp-copilot-extra", "Extra credits", 40.0)])
+
+
+class ProviderDetectionTests(IsolatedUsageTestCase):
+    """A provider is detected from its login on this machine, read from files and the environment."""
+
+    def write(self, relative: str, data) -> Path:
+        path = self.home / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data))
+        return path
+
+    def configure(self, *entries: dict) -> None:
+        self.write(".codexbar/config.json", {"version": 1, "providers": list(entries)})
+
+    def detected(self) -> list[str]:
+        return fetch._detected_providers([])
+
+    def test_each_local_login_is_detected(self) -> None:
+        cases = (
+            ("claude", lambda: self.write(".claude/.credentials.json", {"claudeAiOauth": {}})),
+            # A macOS login keeps its token in the Keychain; the saved account remains.
+            ("claude", lambda: self.write(".claude.json", {"oauthAccount": {"emailAddress": "a@example.com"}})),
+            ("claude", lambda: self.write(".config/meridian/profiles.json",
+                                          [{"id": "work", "claudeConfigDir": str(self.home / "work")}])),
+            ("codex", lambda: self.write(".config/meridian/profiles.json", [{"id": "seat", "type": "chatgpt"}])),
+            ("codex", lambda: self.write(".codex/auth.json", {"tokens": {}})),
+            ("codex", lambda: (self.home / ".codex").mkdir() or (self.home / ".codex/config.toml").write_text(
+                'model = "gpt"\ncli_auth_credentials_store = "keyring"\n')),
+            ("codex", lambda: (self.write("second/auth.json", {}), self.configure(
+                {"id": "codex", "codexProfileHomePaths": [str(self.home / "second")]}))),
+            ("zai", lambda: self.configure({"id": "zai", "apiKey": "key"})),
+            ("zai", lambda: fetch.os.environ.update(ZAI_API_KEY="key")),
+            ("openrouter", lambda: fetch.os.environ.update(OPENROUTER_API_KEY="key")),
+            ("opencodego", lambda: self.write(".local/share/opencode/auth.json", {"opencode-go": {"key": "k"}})),
+            ("opencodego", lambda: self.configure({"id": "opencodego", "apiKey": "key"})),
+            ("kilo", lambda: self.write(".local/share/kilo/auth.json", {"kilo": {"token": "t"}})),
+            ("kilo", lambda: self.configure({"id": "kilo", "apiKey": "key"})),
+            ("typesafe", lambda: self.configure({"id": "typesafe", "cookieHeader": "session=1"})),
+        )
+        for provider, log_in in cases:
+            with self.subTest(provider), mock.patch.dict(fetch.os.environ):
+                for path in self.home.iterdir():
+                    shutil.rmtree(path) if path.is_dir() else path.unlink()
+                self.assertEqual(self.detected(), [])
+                log_in()
+                self.assertEqual(self.detected(), [provider])
+
+    def test_unusable_config_entries_are_not_logins(self) -> None:
+        self.configure(
+            {"id": "zai", "apiKey": "key", "enabled": False},
+            {"id": "openrouter", "apiKey": " "},
+            {"id": "typesafe", "apiKey": "key"},
+        )
+        self.write(".config/meridian/profiles.json", [{"id": "keys", "type": "api", "apiKey": "key"}])
+        # OpenCode keeps every provider's login in one file: only its Go entry counts.
+        self.write(".local/share/opencode/auth.json", {"anthropic": {"type": "oauth"}})
+        self.write(".local/share/kilo/auth.json", {})
+        (self.home / ".codex").mkdir()
+        (self.home / ".codex/config.toml").write_text('cli_auth_credentials_store = "file"\n')
+        self.assertEqual(self.detected(), [])
+
+    def test_omp_keeps_a_provider_it_skipped_once_while_its_login_is_listed(self) -> None:
+        saved = {"providers": ["codex", "github-copilot", "opencodego"],
+                 "accounts": ["codex", "github-copilot"], "withoutUsage": []}
+        omp = mock.Mock(seen=mock.Mock(return_value={"codex"}),
+                        listed=mock.Mock(return_value={"codex", "github-copilot", "perplexity"}))
+        detection = fetch._omp_detection(saved, omp)
+        # Copilot's login is still listed; OpenCode Go's key is no login and the run dropped it.
+        self.assertEqual(detection["providers"], ["codex", "github-copilot"])
+        self.assertEqual(detection["withoutUsage"], ["perplexity"])
+
+    def test_crash_message_names_unknown_signals_too(self) -> None:
+        for code, name in ((-11, "SIGSEGV"), (-200, "signal 200")):
+            with self.subTest(code), mock.patch.object(fetch.subprocess, "run", return_value=mock.Mock(
+                    returncode=code, stdout="", stderr="")):
+                [record] = fetch._run_cli("codexbar", "openrouter", None, 5)
+                self.assertEqual(record["error"]["message"], f"codexbar crashed ({name}) with no output")
+
+    def test_detected_providers_come_in_display_order_with_names(self) -> None:
+        self.configure({"id": "typesafe", "cookieHeader": "c"}, {"id": "zai", "apiKey": "k"})
+        self.write(".claude/.credentials.json", {})
+        self.assertEqual(fetch._detected_providers(["some-tool", "github-copilot", "codex"]),
+                         ["claude", "codex", "zai", "typesafe", "github-copilot", "some-tool"])
+        self.assertEqual(fetch._provider_name("some-tool"), "Some Tool")
+
+    def test_a_provider_whose_login_is_gone_drops_out(self) -> None:
+        credentials = self.write(".claude/.credentials.json", {})
+        self.configure({"id": "kilo", "apiKey": "key"})
+        listed = run_main("--cache-only")["detected"]
+        self.assertEqual(listed, [{"id": "claude", "name": "Claude"}, {"id": "kilo", "name": "Kilo"}])
+        credentials.unlink()
+        self.assertEqual(run_main("--cache-only")["detected"], [{"id": "kilo", "name": "Kilo"}])
 
 
 class ClaudeAccountTests(IsolatedUsageTestCase):
@@ -1691,11 +2109,13 @@ class ForecastTests(IsolatedUsageTestCase):
             "last_reset_at": "2026-08-31T02:34:27.000Z",
             "cadence": {"recent_median_days": "inf"},
         }).encode()
-        with mock.patch.object(fetch, "_read_http_body", return_value=body):
+        with mock.patch.object(fetch, "_read_http_body", return_value=body) as read:
+            # Without Codex there is no card to forecast for: nothing is fetched.
             payload = run_main("--providers", "", "--forecast-url", "https://example.invalid/forecast")
-        self.assertIsNone(payload["fatal"])
-        self.assertEqual(payload["providers"], [])
-        self.assertFalse(payload["forecast"]["ok"])
+            self.assertEqual((payload["fatal"], payload["providers"], payload["forecast"]), (None, [], None))
+            read.assert_not_called()
+            forecast = fetch._fetch_forecast("https://example.invalid/forecast", 5)
+        self.assertFalse(forecast["ok"])
 
     def test_failed_refresh_serves_the_cache_as_stale(self) -> None:
         for cached in (

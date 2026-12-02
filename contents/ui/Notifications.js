@@ -1,11 +1,12 @@
 .pragma library
 .import "Usage.js" as Usage
 
-function providerName(id) {
-    var names = { claude: "Claude", codex: "Codex", zai: "z.ai",
+// `names`: id → name for usage providers this file has no own name for.
+function providerName(id, names) {
+    var known = { claude: "Claude", codex: "Codex", zai: "z.ai",
         opencodego: "OpenCode Go", openrouter: "OpenRouter", kilo: "Kilo",
         typesafe: "TypeSafe", omp: "omp", pi: "Pi", opencode: "OpenCode" }
-    return names[id] || "Coding agent"
+    return known[id] || (names && names[id]) || "Coding agent"
 }
 
 function accountIdentity(record) {
@@ -31,7 +32,7 @@ function samePeriod(old, reset) {
     return old.reset === reset
 }
 
-function usage(previous, records, now, enabled) {
+function usage(previous, records, now, enabled, names) {
     var state = Object.assign({}, previous || {})
     var events = []
     var scopes = {}
@@ -57,7 +58,7 @@ function usage(previous, records, now, enabled) {
         var accountId = accountIdentity(record)
         // Without an identity, two accounts cannot be safely distinguished.
         if (accountId === null && counts[provider] > 1) continue
-        var label = providerName(record.id) + (accountId !== null ? " · " + accountId : "")
+        var label = providerName(record.id, names) + (accountId !== null ? " · " + accountId : "")
         var windows = []
         var slots = ["primary", "secondary", "tertiary"]
         for (var s = 0; s < slots.length; s++)

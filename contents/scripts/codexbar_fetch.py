@@ -1,22 +1,34 @@
 #!/usr/bin/env python3
 """CodexBar AgentView data fetcher.
 
-Runs `codexbar usage --json --provider <id> [--source <s>]` for each enabled
-provider in parallel, merges the per-provider results into a single JSON
-document on stdout. The QML widget calls this once per polling tick.
+Reads every provider omp serves from one `omp usage --json` run, and runs
+`codexbar usage --json --provider <id> [--source <s>]` for the rest and for
+any provider omp reports no usable account for. Providers are fetched in
+parallel and merged into a single JSON document on stdout. The QML widget
+calls this once per polling tick. `--usage-source codexbar` skips omp.
 
 Usage:
-  codexbar_fetch.py --cli-path PATH --providers codex,claude,zai,opencodego,openrouter,kilo,typesafe
+  codexbar_fetch.py --cli-path PATH [--exclude-providers typesafe]
+  codexbar_fetch.py --cli-path PATH --exclude-providers typesafe --cache-only
+  codexbar_fetch.py --cli-path PATH --exclude-providers typesafe --min-interval 60
   codexbar_fetch.py --cli-path PATH --providers codex,claude --cache-only
-  codexbar_fetch.py --cli-path PATH --providers codex,claude --min-interval 60
+
+Without --providers it queries every detected provider that
+--exclude-providers does not name. A provider is detected when it has a
+login on this machine (local files and the environment only) or omp listed
+it at its last successful run; every answer lists them as `detected`, in the
+order Claude, Codex, z.ai, OpenCode Go, OpenRouter, Kilo, TypeSafe, then the
+others by name. omp providers this widget has no own path for keep omp's id
+and come from omp alone.
 
 With --forecast-url it also attaches a `forecast` object describing when the next
 OpenAI usage-limit reset is expected (data from codex-reset.com).
 Claude yields one record per login: a running Meridian's profiles with the
-usage it already polls; else the CLI once per Meridian profile directory
-(~/.config/meridian/profiles.json), else CLAUDE_CONFIG_DIR or ~/.claude.
-Codex adds a running Meridian's ChatGPT seats to the CLI's accounts. Meridian
-is optional, and a missing CLI is fatal only when Meridian served nothing.
+usage it already polls; else omp's Claude accounts; else the CLI once per
+Meridian profile directory (~/.config/meridian/profiles.json), else
+CLAUDE_CONFIG_DIR or ~/.claude. Codex adds a running Meridian's ChatGPT seats
+to omp's or the CLI's accounts. omp and Meridian are optional, and a missing
+CLI is fatal only when neither served anything.
 Successful normalized usage is kept privately for 24 hours. --cache-only reads
 it without executing the CLI; refresh failures retain matching accounts with
 stale, cachedAt, and refreshError fields. The same file keeps a run-length
@@ -44,6 +56,7 @@ import os
 import re
 import shutil
 import subprocess
+import signal
 import sys
 import threading
 import time
@@ -84,6 +97,21 @@ PROVIDER_FALLBACK_SOURCES: dict[str, list[str]] = {
 # profiles behind Meridian.
 OMP_SUB_ROTATE_DIR = "~/.omp/agent/sub-rotate"
 OMP_ROTATIONS = {"codex": "codex", "claude": "meridian"}
+# `omp usage --json` providers it serves for this widget, by omp's id. The
+# CodexBar CLI serves the others, and these whenever omp reports no usable account.
+OMP_PROVIDERS = {"anthropic": "claude", "openai-codex": "codex", "zai": "zai", "opencode-go": "opencodego"}
+OMP_TIMEOUT = 30.0
+USAGE_SOURCES = ("omp", "codexbar")
+# Provider ids this widget has its own paths for, in display order. Every
+# other provider omp reports keeps omp's id and is served by omp alone.
+KNOWN_PROVIDERS = ("claude", "codex", "zai", "opencodego", "openrouter", "kilo", "typesafe")
+PROVIDER_NAMES = {
+    "claude": "Claude", "codex": "Codex", "zai": "z.ai", "opencodego": "OpenCode Go",
+    "openrouter": "OpenRouter", "kilo": "Kilo", "typesafe": "TypeSafe",
+    "github-copilot": "GitHub Copilot",
+}
+# The claim of a fetch's omp run, which detects the providers omp serves.
+OMP_DETECT_CLAIM = "omp-detection"
 ROTATION_DESCRIPTIONS = {
     "codex": {
         "FILL": "Pros share traffic, stop at 85%.",
@@ -110,6 +138,32 @@ def _expand(path: str) -> str:
 
 def _state_file(name: str) -> str:
     return str(state_paths.state_dir() / name)
+
+
+def _provider_name(provider: str) -> str:
+    return PROVIDER_NAMES.get(provider) or provider.replace("-", " ").replace("_", " ").title()
+
+
+def _provider_order(providers) -> list[str]:
+    """Known providers in display order, then the others by name."""
+    return sorted(set(providers), key=lambda provider: (
+        KNOWN_PROVIDERS.index(provider) if provider in KNOWN_PROVIDERS else len(KNOWN_PROVIDERS),
+        _provider_name(provider).casefold(), provider,
+    ))
+
+
+def _omp_id(name) -> str | None:
+    """This widget's id for an omp provider: a mapped known one, else omp's own
+    when it is a plain id both frontends can show and pass back."""
+    if not isinstance(name, str) or not re.fullmatch(r"[\w.-]+", name):
+        return None
+    return OMP_PROVIDERS.get(name, name)
+
+
+def _omp_served(provider: str) -> bool:
+    """Whether omp serves `provider`'s usage: the mapped ones, and every provider
+    this widget has no own path for."""
+    return provider in OMP_PROVIDERS.values() or provider not in KNOWN_PROVIDERS
 
 
 def _rotation_accounts(provider: str, state: dict, emails: dict) -> dict:
@@ -710,13 +764,12 @@ def _run_cli(
 
     stdout = (proc.stdout or "").strip()
     if not stdout:
-        return [
-            _result_error(
-                provider,
-                "no_output",
-                (proc.stderr or "empty stdout").strip()[:400],
-            )
-        ]
+        stderr = (proc.stderr or "").strip()[:400]
+        if proc.returncode < 0 and not stderr:
+            number = -proc.returncode
+            name = signal.Signals(number).name if number in signal.valid_signals() else f"signal {number}"
+            stderr = f"codexbar crashed ({name}) with no output"
+        return [_result_error(provider, "no_output", stderr or "empty stdout")]
     try:
         payload = json.loads(stdout)
     except json.JSONDecodeError as exc:
@@ -928,13 +981,28 @@ def _meridian_window(window: dict, minutes: int) -> dict | None:
     }
 
 
+def _claude_scoped_extra(scope: str, window: dict) -> dict | None:
+    """A Claude scoped weekly window as the CLI shows it: Cowork is Daily
+    Routines, other scopes are "<Scope> only", and Design (omelette) and app
+    limits are not shown. Meridian names scopes with `_`, omp with `-`."""
+    scope = scope.replace("-", "_")
+    if scope in ("omelette", "oauth_apps"):
+        return None
+    if scope == "cowork":
+        return {"id": "claude-routines", "title": "Daily Routines", "window": window}
+    return {
+        "id": f"claude-weekly-scoped-{scope}",
+        "title": scope.replace("_", " ").capitalize() + " only",
+        "window": window,
+    }
+
+
 def _meridian_claude_account(profile: dict, usage: dict, deadline: float | None) -> list[dict]:
     """One Meridian profile as a CLI-shaped record, through `_normalize_record`.
 
     Window types follow Anthropic's OAuth usage keys, mapped like the CLI:
-    Sonnet weekly is the tertiary window, Cowork is Daily Routines, other
-    model weeklies are scoped extras, and Design (omelette) and app limits
-    are not shown.
+    Sonnet weekly is the tertiary window, other weeklies go through
+    `_claude_scoped_extra`.
     """
     login = _ClaudeLogin(profile.get("credentialDir"), profile, usage, deadline)
     email = login.email()
@@ -949,20 +1017,12 @@ def _meridian_claude_account(profile: dict, usage: dict, deadline: float | None)
     extras = []
     for kind, window in windows.items():
         scope = kind.removeprefix("seven_day_")
-        if kind in ("five_hour", "seven_day", "seven_day_sonnet") or scope == kind \
-                or scope in ("omelette", "oauth_apps"):
+        if kind in ("five_hour", "seven_day", "seven_day_sonnet") or scope == kind:
             continue
         converted = _meridian_window(window, 10080)
-        if converted is None:
-            continue
-        if scope == "cowork":
-            extras.append({"id": "claude-routines", "title": "Daily Routines", "window": converted})
-        else:
-            extras.append({
-                "id": f"claude-weekly-scoped-{scope}",
-                "title": scope.replace("_", " ").capitalize() + " only",
-                "window": converted,
-            })
+        extra = _claude_scoped_extra(scope, converted) if converted else None
+        if extra:
+            extras.append(extra)
     record = _normalize_record("claude", {"usage": {
         **identity,
         "primary": _meridian_window(windows.get("five_hour") or {}, 300),
@@ -1074,19 +1134,272 @@ def _meridian_codex_account(profile: dict, usage: dict) -> dict:
     return _meridian_stale(record, usage)
 
 
-def _fetch_claude(cli: str, timeout: float, meridian: _Meridian, deadline: float | None) -> list[dict]:
+def _omp_path(source: str) -> str | None:
+    """The omp executable that serves usage first, or None for the CodexBar CLI alone."""
+    return shutil.which("omp") if source == "omp" else None
+
+
+# Window ids omp gives without a duration.
+_OMP_WINDOW_MINUTES = {"monthly": 43200, "1mo": 43200}
+
+
+def _omp_window(limit: dict) -> dict | None:
+    """An omp limit's window in the CLI's shape; None without a used share."""
+    raw_amount = limit.get("amount")
+    fraction = _as_float((raw_amount if isinstance(raw_amount, dict) else {}).get("usedFraction"))
+    if fraction is None:
+        return None
+    raw_window = limit.get("window")
+    window = raw_window if isinstance(raw_window, dict) else {}
+    duration = _as_float(window.get("durationMs"))
+    window_id = str(window.get("id") or "")
+    minutes = round(duration / 60000) if duration and duration > 0 else (
+        _OMP_WINDOW_MINUTES.get(window_id) or _meridian_window_minutes(window_id))
+    return {
+        "usedPercent": round(fraction * 100, 1),
+        "windowMinutes": minutes,
+        "resetsAt": _ms_to_iso(window.get("resetsAt")),
+    }
+
+
+# Window widths in minutes; a calendar month from omp may run 28 to 31 days.
+_OPENCODEGO_SLOTS = {300: "primary", 10080: "secondary"}
+_MONTH_MINUTES = 28 * 1440
+
+
+def _omp_place(provider: str, limit_id: str, label: str, window: dict, extras: dict,
+               slots: dict) -> str | None:
+    """The slot an omp limit fills, as the CLI places it; None when it is an
+    extra window (added to `extras` by id) or not shown at all. A provider
+    the CLI does not know fills the first free slot of `slots`, its limits
+    coming shortest window first, and the rest are extras.
+
+    Money limits (Claude extra usage, the Codex spend cap, z.ai credits) and
+    Codex Spark are not shown, as with the CLI.
+    """
+    if provider not in KNOWN_PROVIDERS:
+        free = next((slot for slot, taken in slots.items() if taken is None), None)
+        if free is None:
+            extras.setdefault(f"{provider}-omp-{limit_id.replace(':', '-')}",
+                              {"title": label, "window": window})
+        return free
+    minutes = window.get("windowMinutes")
+    if provider == "claude":
+        slot = {"anthropic:5h": "primary", "anthropic:7d": "secondary",
+                "anthropic:7d:sonnet": "tertiary"}.get(limit_id)
+        scope = limit_id.removeprefix("anthropic:7d:")
+        extra = _claude_scoped_extra(scope, window) if slot is None and scope != limit_id else None
+        if extra:
+            extras.setdefault(extra.pop("id"), extra)
+        return slot
+    if provider == "codex":
+        parts = limit_id.split(":")
+        if len(parts) == 2 and parts[1] in ("primary", "secondary"):
+            if isinstance(minutes, int):
+                return "primary" if minutes < 1440 else "secondary"
+            return parts[1]
+        if len(parts) == 3 and parts[1] not in ("spark", "spend-cap"):
+            # The label is "<window> (<meter name>)"; the meter's id names it otherwise.
+            title = re.search(r"\(([^()]+)\)\s*$", label)
+            key = f"codex-{parts[1]}" if parts[2] == "primary" else f"codex-{parts[1]}-{parts[2]}"
+            extras.setdefault(key, {"title": title.group(1) if title else parts[1], "window": window})
+        return None
+    if provider == "zai":
+        if limit_id.startswith("zai:tokens:"):
+            return "primary"
+        if limit_id.startswith(("zai:requests:", "zai:features:")):
+            return "secondary"
+        return None
+    if provider == "opencodego":
+        if isinstance(minutes, int) and minutes >= _MONTH_MINUTES:
+            return "tertiary"
+        return _OPENCODEGO_SLOTS.get(minutes)
+    return None
+
+
+def _omp_reset_credits(raw) -> dict | None:
+    """omp's `resetCredits` (`credits[]` with `status`, `expiresAt` and, for
+    Claude, `remainingCount`) in the `resetCredits` shape; None when ineligible."""
+    if not isinstance(raw, dict) or raw.get("eligible") is False:
+        return None
+    credits = raw.get("credits")
+    return _usable_reset_credits((
+        (credit["remainingCount"] if isinstance(credit.get("remainingCount"), int) else 1,
+         None, _parse_iso(credit.get("expiresAt")), None, None)
+        for credit in (credits if isinstance(credits, list) else [])
+        if isinstance(credit, dict) and credit.get("status") == "available"
+    ), _dt.datetime.now(_dt.timezone.utc))
+
+
+def _omp_record(provider: str, report: dict) -> dict:
+    """One account of `omp usage --json` as a CLI-shaped record, through `_normalize_record`."""
+    raw_meta = report.get("metadata")
+    meta = raw_meta if isinstance(raw_meta, dict) else {}
+    email = meta.get("email")
+    # Claude's plan reads "Max 5x" or "Team"; Codex's "plus" or "pro", as the CLI's.
+    plan = meta.get("subscriptionPlan" if provider == "claude" else "planType")
+    if provider not in KNOWN_PROVIDERS:
+        plan = plan or meta.get("plan")
+    plan = plan.strip() if isinstance(plan, str) and plan.strip() else None
+    if provider == "claude" and plan:
+        plan = "Claude " + plan
+    identity = {
+        "accountEmail": email if isinstance(email, str) else None,
+        "loginMethod": plan if provider in ("claude", "codex") or provider not in KNOWN_PROVIDERS else None,
+    }
+    slots: dict[str, dict | None] = {"primary": None, "secondary": None, "tertiary": None}
+    extras: dict[str, dict] = {}
+    raw_limits = report.get("limits")
+    windows = [
+        (limit, window) for limit in (raw_limits if isinstance(raw_limits, list) else [])
+        if isinstance(limit, dict) and isinstance(limit.get("id"), str)
+        and (window := _omp_window(limit)) is not None
+    ]
+    if provider not in KNOWN_PROVIDERS:
+        windows.sort(key=lambda item: item[1]["windowMinutes"] or math.inf)
+    for limit, window in windows:
+        slot = _omp_place(provider, limit["id"], str(limit.get("label") or ""), window, extras, slots)
+        if slot is not None and slots[slot] is None:
+            slots[slot] = window
+        elif slot is not None:
+            # A second window for a taken slot (say a 30d beside the weekly) shows as an extra.
+            extras.setdefault(f"{provider}-omp-{limit['id'].replace(':', '-')}",
+                              {"title": str(limit.get("label") or ""), "window": window})
+    if not any(slots.values()) and not extras:
+        return _normalize_record(provider, {
+            "error": {"kind": "omp", "message": "omp reports no usage window for this account"},
+            "usage": identity,
+        })
+    record = _normalize_record(provider, {"usage": {
+        **identity,
+        **slots,
+        "extraRateWindows": [{"id": key, **extra} for key, extra in extras.items()],
+        "updatedAt": _ms_to_iso(report.get("fetchedAt")),
+    }})
+    record["resetCredits"] = _omp_reset_credits(report.get("resetCredits"))
+    if provider == "claude":
+        multiplier = re.search(r"(\d+)x\b", plan or "")
+        record["planWeight"] = int(multiplier.group(1)) if multiplier else 1
+    return record
+
+
+class _Omp:
+    """One `omp usage --json` per refresh, shared by every provider omp serves,
+    and one `omp usage accounts --json`: omp's local list of its OAuth logins,
+    read without network. API-key providers are missing from that list.
+
+    omp is optional: without it, or when it reports no usable account for a
+    provider the CLI also serves, `records()` is [] and that provider falls
+    back to the CLI.
+    """
+
+    # Each read's arguments and the list its answer must carry. Extensions add
+    # no provider this widget reads (omp's Meridian one repeats what `_Meridian`
+    # reads), and loading them only costs time.
+    READS = {
+        "usage": (("usage", "--json", "--no-extensions"), "reports"),
+        "accounts": (("usage", "accounts", "--json", "--no-extensions"), "accounts"),
+    }
+
+    def __init__(self, path: str | None, deadline: float | None = None) -> None:
+        self.path = path
+        self.deadline = deadline
+        self._locks = {name: threading.Lock() for name in self.READS}
+        self._answers: dict[str, dict | None] = {}
+
+    def payload(self) -> dict | None:
+        return self._read("usage")
+
+    def accounts(self) -> dict | None:
+        return self._read("accounts")
+
+    def _read(self, name: str) -> dict | None:
+        with self._locks[name]:
+            if name not in self._answers:
+                self._answers[name] = self._run(*self.READS[name])
+            return self._answers[name]
+
+    def _run(self, arguments: tuple[str, ...], key: str) -> dict | None:
+        timeout = _time_left(self.deadline, OMP_TIMEOUT)
+        if not self.path or timeout <= 0:
+            return None
+        try:
+            proc = subprocess.run(
+                [self.path, *arguments], capture_output=True, text=True,
+                timeout=timeout, check=False, stdin=subprocess.DEVNULL,
+            )
+            payload = json.loads(proc.stdout or "")
+        except (OSError, subprocess.TimeoutExpired, UnicodeError, ValueError):
+            return None
+        if not isinstance(payload, dict) or not isinstance(payload.get(key), list):
+            return None
+        return payload
+
+    def _providers(self, name: str, *keys: str) -> set[str] | None:
+        answer = self._answers.get(name)
+        if answer is None:
+            return None
+        return {
+            provider for key in keys
+            for entry in (answer.get(key) if isinstance(answer.get(key), list) else [])
+            if isinstance(entry, dict) and (provider := _omp_id(entry.get("provider")))
+        }
+
+    def seen(self) -> set[str] | None:
+        """Every provider the usage run listed an account for, when it read omp; never runs it."""
+        return self._providers("usage", "reports", "accountsWithoutUsage")
+
+    def listed(self) -> set[str] | None:
+        """Every provider of omp's OAuth logins, when this run listed them; never runs it."""
+        return self._providers("accounts", "accounts")
+
+    def records(self, provider: str) -> list[dict]:
+        """`provider`'s accounts, plus a failure record for each account omp lists
+        in `accountsWithoutUsage`. [] when omp serves no usable account for a
+        provider the CLI also serves; any other's failures stay."""
+        if not _omp_served(provider):
+            return []
+        payload = self.payload()
+        if payload is None:
+            return []
+        records = [
+            _omp_record(provider, report) for report in payload["reports"]
+            if isinstance(report, dict) and _omp_id(report.get("provider")) == provider
+        ]
+        if provider in KNOWN_PROVIDERS and not any(record.get("ok") for record in records):
+            return []
+        missing = payload.get("accountsWithoutUsage")
+        for account in missing if isinstance(missing, list) else []:
+            email = account.get("email") if isinstance(account, dict) else None
+            # Without an email the failure names no account to keep last-known usage for.
+            if isinstance(email, str) and email.strip() \
+                    and _omp_id(account.get("provider")) == provider:
+                records.append(_normalize_record(provider, {
+                    "error": {"kind": "omp", "message": "omp has no usage for this account"},
+                    "usage": {"accountEmail": email},
+                }))
+        return _one_record_per_account(records)
+
+
+def _fetch_claude(
+    cli: str, timeout: float, meridian: _Meridian, omp: _Omp, deadline: float | None,
+) -> list[dict]:
     """Every Claude login, one record per account, fetched in parallel.
 
     A running Meridian already polls each profile's usage, and Anthropic's
     usage endpoint rate-limits per access token: reading Meridian's copy keeps
     this widget from starving Meridian's routing data, and the reverse.
-    Without Meridian every login directory goes through the CLI.
+    Without Meridian, omp's Claude accounts serve; without those, every login
+    directory goes through the CLI.
     """
     served = meridian.profiles("claude")
     if served:
         jobs = [lambda p=profile, u=usage: _meridian_claude_account(p, u, deadline)
                 for profile, usage in served]
     else:
+        omp_records = omp.records("claude")
+        if omp_records:
+            return omp_records
         jobs, uuids = [], set()
         for config_dir in _claude_config_dirs():
             uuid = _claude_local_account(config_dir)[0]
@@ -1113,14 +1426,16 @@ def _one_record_per_account(records) -> list[dict]:
     return results
 
 
-def _fetch_codex(cli: str, timeout: float, meridian: _Meridian, deadline: float | None) -> list[dict]:
-    """Codex accounts from the CLI, plus every ChatGPT seat Meridian serves.
+def _fetch_codex(
+    cli: str, timeout: float, meridian: _Meridian, omp: _Omp, deadline: float | None,
+) -> list[dict]:
+    """Codex accounts from omp, else the CLI, plus every ChatGPT seat Meridian serves.
 
-    The CLI's reading of an account wins: it carries Reserve and saved-reset
-    detail. A seat fills in what the CLI cannot read, and with seats a missing
-    CLI is no error, since Meridian is then the Codex source.
+    omp's or the CLI's reading of an account wins: it carries Reserve and
+    saved-reset detail. A seat fills in what neither can read, and with seats
+    a missing CLI is no error, since Meridian is then the Codex source.
     """
-    cli_records = _fetch_sources(cli, "codex", timeout, deadline=deadline)
+    cli_records = omp.records("codex") or _fetch_sources(cli, "codex", timeout, deadline=deadline)
     seats = [_meridian_codex_account(profile, usage) for profile, usage in meridian.profiles("codex")]
     if not seats:
         return cli_records
@@ -1133,15 +1448,18 @@ def _fetch_codex(cli: str, timeout: float, meridian: _Meridian, deadline: float 
 
 def _fetch_provider(
     cli: str, provider: str, timeout: float, meridian: _Meridian | None = None,
-    deadline: float | None = None,
+    deadline: float | None = None, omp: _Omp | None = None,
 ) -> list[dict]:
     """`provider`'s accounts; `deadline` (time.monotonic) bounds every request."""
     meridian = meridian or _Meridian(deadline)
+    omp = omp or _Omp(None)
     if provider == "claude":
-        return _fetch_claude(cli, timeout, meridian, deadline)
+        return _fetch_claude(cli, timeout, meridian, omp, deadline)
     if provider == "codex":
-        return _fetch_codex(cli, timeout, meridian, deadline)
-    return _fetch_sources(cli, provider, timeout, deadline=deadline)
+        return _fetch_codex(cli, timeout, meridian, omp, deadline)
+    if provider not in KNOWN_PROVIDERS:
+        return omp.records(provider) or [_result_error(provider, "omp", "omp reports no usage for this provider")]
+    return omp.records(provider) or _fetch_sources(cli, provider, timeout, deadline=deadline)
 
 
 CLI_VERSION_TIMEOUT = 5.0
@@ -1247,6 +1565,9 @@ USAGE_CREDENTIAL_ENV = {
     "kilo": ("KILO_API_KEY",),
 }
 
+# OpenCode's and Kilo's auth.json hold a login per provider, under these keys.
+_AUTH_FILE_KEYS = {"opencodego": "opencode-go", "kilo": "kilo"}
+
 
 def _usage_auth_input(provider: str, payload: dict, path: str) -> dict:
     if provider == "codex":
@@ -1261,10 +1582,8 @@ def _usage_auth_input(provider: str, payload: dict, path: str) -> dict:
                        if key not in ("tokens", "last_refresh")},
                     "tokens": {"account_id": account_id},
                 }}
-    elif provider == "opencodego":
-        payload = payload.get("opencode-go")
-    elif provider == "kilo":
-        payload = payload.get("kilo")
+    elif provider in _AUTH_FILE_KEYS:
+        payload = payload.get(_AUTH_FILE_KEYS[provider])
     elif provider == "claude":
         # The OAuth record has no account id, but the login's saved account
         # does, and it survives token refresh.
@@ -1352,11 +1671,82 @@ def _usage_auth_paths(provider: str, entries: list[dict]) -> list[str]:
     return []
 
 
+def _detected_providers(omp_seen) -> list[str]:
+    """Every provider with a login on this machine, from local files and the
+    environment alone, plus those in `omp_seen`, in display order.
+
+    Meridian's profiles.json lists Claude logins (`type` absent, `claude-max`
+    or `oauth-token`) and ChatGPT seats (`chatgpt`); `api` profiles are keys.
+    """
+    entries = _config_provider_entries() or []
+
+    def configured(provider: str, key: str) -> bool:
+        return any(
+            entry.get("id") == provider and entry.get("enabled") is not False
+            and isinstance(entry.get(key), str) and entry[key].strip()
+            for entry in entries
+        )
+
+    def logged_in(provider: str) -> bool:
+        own = [entry for entry in entries if entry.get("id") == provider]
+        for path in _usage_auth_paths(provider, own):
+            if provider not in _AUTH_FILE_KEYS:
+                if os.path.isfile(path):
+                    return True
+                continue
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    logins = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            if isinstance(logins, dict) and logins.get(_AUTH_FILE_KEYS[provider]):
+                return True
+        return False
+
+    def codex_keyring() -> bool:
+        # Codex keeps its login in the OS keyring, not auth.json, under this setting.
+        for path in _usage_auth_paths("codex", [e for e in entries if e.get("id") == "codex"]):
+            try:
+                with open(os.path.join(os.path.dirname(path), "config.toml"), encoding="utf-8") as fh:
+                    text = fh.read()
+            except (OSError, UnicodeError):
+                continue
+            if re.search(r"""^\s*cli_auth_credentials_store\s*=\s*["'](keyring|auto)["']""", text, re.M):
+                return True
+        return False
+
+    try:
+        with open(os.path.join(_meridian_config_dir(), "profiles.json"), encoding="utf-8") as fh:
+            profiles = json.load(fh)
+    except (OSError, ValueError):
+        profiles = []
+    kinds = {
+        str(profile.get("type") or "claude-max")
+        for profile in (profiles if isinstance(profiles, list) else [])
+        if isinstance(profile, dict) and isinstance(profile.get("id"), str)
+    }
+    found = set(omp_seen)
+    # Claude Code's saved account marks a login whose token sits in the macOS Keychain.
+    if kinds - {"chatgpt", "api"} or logged_in("claude") \
+            or any(_claude_local_account(directory)[1] for directory in _claude_config_dirs()):
+        found.add("claude")
+    if "chatgpt" in kinds or logged_in("codex") or codex_keyring():
+        found.add("codex")
+    for provider in ("zai", "opencodego", "openrouter", "kilo"):
+        if configured(provider, "apiKey") or logged_in(provider) \
+                or any(os.environ.get(name) for name in USAGE_CREDENTIAL_ENV[provider]):
+            found.add(provider)
+    if configured("typesafe", "cookieHeader"):
+        found.add("typesafe")
+    return _provider_order(found)
+
+
 def _cache_inputs(providers: list[str]) -> list[str]:
     """Files a --cache-only answer depends on, so a poller can skip rereads
-    while none changed: the cache, the CLI config, the logins that scope
-    each provider's usage, Meridian's profile list and omp's rotation files.
-    Time moves the answer too; pollers still reread now and then."""
+    while none changed: the cache, the CLI config, every login detection
+    reads and that scopes each provider's usage, Meridian's profile list and
+    omp's rotation files. Time moves the answer too; pollers still reread
+    now and then."""
     entries = _config_provider_entries() or []
     meridian = _meridian_config_dir()
     paths = [
@@ -1365,13 +1755,15 @@ def _cache_inputs(providers: list[str]) -> list[str]:
         os.path.join(meridian, "profiles.json"),
         os.path.join(meridian, "settings.json"),
     ]
+    for provider in dict.fromkeys([*KNOWN_PROVIDERS, *providers]):
+        paths.extend(_usage_auth_paths(provider, [e for e in entries if e.get("id") == provider]))
+    # Detection reads Claude's saved accounts and Codex's keyring setting too.
+    paths.extend(path for directory in _claude_config_dirs()
+                 for path in _claude_account_files(directory))
+    paths.extend(os.path.join(os.path.dirname(path), "config.toml")
+                 for path in _usage_auth_paths("codex", [e for e in entries if e.get("id") == "codex"]))
     rotate = _expand(OMP_SUB_ROTATE_DIR)
     for provider in providers:
-        paths.extend(_usage_auth_paths(provider, [e for e in entries if e.get("id") == provider]))
-        if provider == "claude":
-            # The saved account scopes Claude's usage too (_usage_auth_input).
-            paths.extend(path for directory in _claude_config_dirs()
-                         for path in _claude_account_files(directory))
         if provider in OMP_ROTATIONS:
             name = OMP_ROTATIONS[provider]
             paths.append(os.path.join(rotate, f"{name}-state.json"))
@@ -1518,8 +1910,52 @@ def _usage_cache_read(scopes: dict[str, str], now: _dt.datetime) -> dict[str, li
     return cached
 
 
-def _usage_cache_write(scopes: dict[str, str], records: list[dict], now: _dt.datetime) -> dict:
-    """Replace the scoped entries, record fresh observations, and return the history."""
+OMP_DETECTION_KEYS = ("providers", "accounts", "withoutUsage")
+
+
+def _omp_saved(payload: dict) -> dict[str, list[str]]:
+    """omp's detection as the cache keeps it: the providers detected from it,
+    its OAuth logins when last listed, and the logins its last usage run had
+    no usage for."""
+    saved = payload.get("omp")
+    saved = saved if isinstance(saved, dict) else {}
+    return {
+        key: [p for p in (saved.get(key) if isinstance(saved.get(key), list) else [])
+              if isinstance(p, str) and p]
+        for key in OMP_DETECTION_KEYS
+    }
+
+
+def _omp_detection(saved: dict[str, list[str]], omp: _Omp) -> dict[str, list[str]] | None:
+    """The detection this run's omp reads leave, or None when it read nothing.
+
+    A usage run lists every provider omp has usage for; the logins it has none
+    for never show. Without one, the login list adds new logins and drops the
+    saved providers whose login is gone. API-key providers are never in that
+    list, so only a usage run drops them.
+    """
+    seen, listed = omp.seen(), omp.listed()
+    if seen is None and listed is None:
+        return None
+    providers, accounts, without = (set(saved[key]) for key in OMP_DETECTION_KEYS)
+    if seen is not None:
+        # omp's usage run can leave out a provider whose read failed this once;
+        # one whose login it still lists keeps its place.
+        providers = seen | (providers & listed if listed is not None else set())
+        if listed is not None:
+            without = listed - providers
+    elif listed is not None:
+        providers = (providers - (accounts - listed)) | (listed - without)
+    if listed is not None:
+        accounts = listed
+    return {"providers": _provider_order(providers), "accounts": sorted(accounts),
+            "withoutUsage": sorted(without)}
+
+
+def _usage_cache_write(scopes: dict[str, str], records: list[dict], now: _dt.datetime,
+                       omp_detection: dict[str, list[str]] | None = None) -> dict:
+    """Replace the scoped entries, record fresh observations, and return the
+    history. `omp_detection` replaces omp's saved detection; None keeps it."""
     replacements = {provider: {"scope": scope, "records": []} for provider, scope in scopes.items()}
     for record in records:
         normalized = _cached_usage_record(record, now)
@@ -1541,7 +1977,8 @@ def _usage_cache_write(scopes: dict[str, str], records: list[dict], now: _dt.dat
                 if record.get("ok") is True and record.get("stale") is not True:
                     _usage_history_observe(history, record, now)
             _usage_history_prune(history, now)
-            text = json.dumps({"version": 1, "providers": entries, "history": history}, allow_nan=False)
+            text = json.dumps({"version": 1, "providers": entries, "history": history,
+                               "omp": omp_detection or _omp_saved(payload)}, allow_nan=False)
             state_paths.write_file(path, text, durable=False)
     except (OSError, ValueError):
         pass
@@ -2196,11 +2633,12 @@ CLI_RELEASES = "https://github.com/steipete/CodexBar/releases"
 def _cli_setup(platform: str = sys.platform) -> list[str]:
     """What sets usage up when the CLI is missing, one step a line, for the
     surfaces to show beside their own switch that turns usage tracking off."""
+    omp = "Claude, Codex, z.ai and OpenCode Go come from omp first: log in to them with omp's /login"
     if platform == "win32":
         return [
-            "The CodexBar CLI has no Windows build: on Windows, usage comes from Meridian only.",
-            "Run Meridian (https://github.com/rynfar/meridian) for Claude accounts and ChatGPT seats, "
-            "or turn usage tracking off.",
+            "The CodexBar CLI has no Windows build: on Windows, usage comes from omp and Meridian only.",
+            f"{omp}, run Meridian (https://github.com/rynfar/meridian) for Claude accounts and "
+            "ChatGPT seats, or turn usage tracking off.",
         ]
     if platform == "darwin":
         install = f"Install the CodexBar CLI: a CodexBarCLI macOS tarball from {CLI_RELEASES}."
@@ -2213,13 +2651,16 @@ def _cli_setup(platform: str = sys.platform) -> list[str]:
         install,
         "Installed somewhere else? Set its path in Settings (the codexbar CLI or CodexBar executable field).",
         "Sign in to each provider as the CodexBar docs describe (Claude and Codex use their own CLIs' logins).",
+        f"{omp}.",
     ]
 
 
-def _cli_missing_fatal(cli: str, no_meridian: bool = False) -> dict:
+def _cli_missing_fatal(cli: str, no_meridian: bool = False, no_omp: bool = False) -> dict:
     message = f"codexbar CLI not found or not executable: {cli}"
     if no_meridian:
         message += "; Meridian is not running either"
+    if no_omp:
+        message += "; omp served no usage either"
     return {"code": "cli_missing", "message": message, "setup": _cli_setup()}
 
 
@@ -2227,9 +2668,12 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cli-path", required=True)
     parser.add_argument(
-        "--providers",
-        default="codex,claude,zai,opencodego,openrouter,kilo,typesafe",
-        help="Comma-separated provider ids to query.",
+        "--providers", default=None,
+        help="Comma-separated provider ids to query; default: every detected one not excluded.",
+    )
+    parser.add_argument(
+        "--exclude-providers", default="",
+        help="Comma-separated provider ids to leave out; they stay listed as detected.",
     )
     parser.add_argument("--timeout", type=_positive_seconds, default=30.0)
     parser.add_argument(
@@ -2245,6 +2689,11 @@ def main(argv: list[str]) -> int:
         "--min-interval", type=_positive_seconds, default=None,
         help="Return cached usage when another fetch started this many seconds ago.",
     )
+    parser.add_argument(
+        "--usage-source", choices=USAGE_SOURCES, default="omp",
+        help="omp: read the providers omp serves from `omp usage` first, the CLI for the rest "
+             "and as fallback; codexbar: the CLI only.",
+    )
     args = parser.parse_args(argv)
     state_paths.migrate()
     # One budget bounds the whole refresh: two CLI attempts and some margin.
@@ -2252,7 +2701,16 @@ def main(argv: list[str]) -> int:
     deadline = time.monotonic() + budget
 
     cli = _expand(args.cli_path)
-    providers = list(dict.fromkeys(p.strip() for p in args.providers.split(",") if p.strip()))
+
+    def ids(text: str) -> list[str]:
+        return list(dict.fromkeys(p.strip() for p in text.split(",") if p.strip()))
+
+    excluded = set(ids(args.exclude_providers))
+    omp_path = _omp_path(args.usage_source)
+    omp_saved = _omp_saved(_usage_cache_payload())
+    detected = _detected_providers(omp_saved["providers"] if omp_path else [])
+    chosen = ids(args.providers) if args.providers is not None else detected
+    providers = [p for p in chosen if p not in excluded]
     now = _dt.datetime.now(_dt.timezone.utc)
     scopes = _usage_cache_scopes(cli, providers)
     cached = _usage_cache_read(scopes, now)
@@ -2268,22 +2726,30 @@ def main(argv: list[str]) -> int:
         # Local files only: a cache read still drops a status omp no longer writes.
         **_rotations(providers, None),
         "cliVersion": None,
+        "detected": [{"id": p, "name": _provider_name(p)} for p in detected],
     }
     cli_missing = not (os.path.isfile(cli) and os.access(cli, os.X_OK)) and not shutil.which(cli)
     until = time.time() + budget
-    due = [] if args.cache_only else _claim_fetch(args.min_interval, providers, until)
-    if args.cache_only or (providers and not due):
-        if not args.cache_only:
+    # A fresh fetch also reads omp, under its own claim, to detect what it serves.
+    claims = [*providers, OMP_DETECT_CLAIM] if omp_path else providers
+    claimed = [] if args.cache_only or not claims else _claim_fetch(args.min_interval, claims, until)
+    forecast_url = args.forecast_url if "codex" in providers else None
+    # Nothing to claim: every provider is off and no omp to look for new ones.
+    if args.cache_only or not claimed:
+        if claims and not args.cache_only:
             _adopt_shared(restored, now, args.min_interval)
             out["sharedCache"] = True
             # The forecast has its own cache; it isn't part of the claim.
-            if args.forecast_url:
-                out["forecast"] = _fetch_forecast(args.forecast_url, FORECAST_TIMEOUT)
+            if forecast_url:
+                out["forecast"] = _fetch_forecast(forecast_url, FORECAST_TIMEOUT)
         _attach_recent_usage(restored, _usage_history_entries(_usage_cache_payload(), now), now)
         # Another poller's claim must not hide a missing CLI: without one, only a
         # reading some source served without error (Meridian's) keeps it from fatal.
-        if cli_missing and not any(r.get("ok") and not r.get("refreshError") for r in restored):
-            out["fatal"] = _cli_missing_fatal(cli)
+        # Only the known providers have a CLI path; omp alone serves the others.
+        cli_asked = [p for p in providers if p in KNOWN_PROVIDERS]
+        if cli_asked and cli_missing and not any(r.get("ok") and not r.get("refreshError") for r in restored):
+            out["fatal"] = _cli_missing_fatal(
+                cli, no_omp=args.usage_source == "omp" and any(map(_omp_served, cli_asked)))
         out["cacheOnly"] = True
         out["inputs"] = _cache_inputs(providers)
         # The login fingerprints records carry as `sourceScope`, so a poller
@@ -2293,25 +2759,52 @@ def main(argv: list[str]) -> int:
         sys.stdout.write("\n")
         return 0
 
-    # Without the CLI, a running Meridian still serves Claude and ChatGPT seats.
+    # Without the CLI, omp and a running Meridian still serve the providers they know.
+    due = [p for p in claimed if p != OMP_DETECT_CLAIM]
     meridian = _Meridian(deadline)
+    omp = _Omp(omp_path, deadline)
     results: list[dict] = []
     forecast_future = None
-    with ThreadPoolExecutor(max_workers=len(due) + 2) as pool:
+
+    def fetch_all(pool: ThreadPoolExecutor, names: list[str]) -> None:
         futures = {
-            pool.submit(_fetch_provider, cli, p, args.timeout, meridian, deadline): p for p in due
+            pool.submit(_fetch_provider, cli, p, args.timeout, meridian, deadline, omp): p for p in names
         }
-        version_future = pool.submit(_cli_version, cli, _time_left(deadline, CLI_VERSION_TIMEOUT))
-        if args.forecast_url:
-            forecast_future = pool.submit(
-                _fetch_forecast, args.forecast_url, FORECAST_TIMEOUT
-            )
         for fut in as_completed(futures):
             try:
                 results.extend(fut.result())
             except Exception as exc:  # noqa: BLE001 - isolate provider failures
                 provider = futures[fut]
                 results.append(_result_error(provider, "provider", str(exc)))
+
+    with ThreadPoolExecutor(max_workers=len(due) + 4) as pool:
+        if OMP_DETECT_CLAIM in claimed:
+            # omp's usage run reads every account it has, so detection runs it only
+            # for a due provider omp serves, or while nothing is detected yet; else
+            # only omp's local login list is read.
+            if any(map(_omp_served, due)) or not detected:
+                pool.submit(omp.payload)
+            pool.submit(omp.accounts)
+        version_future = pool.submit(_cli_version, cli, _time_left(deadline, CLI_VERSION_TIMEOUT)) \
+            if due else None
+        if forecast_url:
+            forecast_future = pool.submit(_fetch_forecast, forecast_url, FORECAST_TIMEOUT)
+        fetch_all(pool, due)
+    omp_detection = _omp_detection(omp_saved, omp)
+    if omp_detection is not None:
+        detected = _detected_providers(omp_detection["providers"])
+        if args.providers is None and omp.seen() is not None:
+            asked, providers = providers, [p for p in detected if p not in excluded]
+            # Providers omp listed for the first time come from its run, already read.
+            added = [p for p in providers if p not in asked]
+            if added:
+                scopes.update(_usage_cache_scopes(cli, added))
+                added = _claim_fetch(args.min_interval, added, until)
+            if added:
+                with ThreadPoolExecutor(max_workers=len(added)) as pool:
+                    fetch_all(pool, added)
+                due += added
+                claimed += added
     served = any(record.get("ok") for record in results)
 
     forecast = None
@@ -2355,9 +2848,9 @@ def main(argv: list[str]) -> int:
     results = merged
     history = _usage_cache_write(
         {provider: scope for provider, scope in current_scopes.items() if provider in due},
-        [record for record in results if record["id"] in due], now,
+        [record for record in results if record["id"] in due], now, omp_detection,
     )
-    _release_fetch(due, until)
+    _release_fetch(claimed, until)
     _attach_recent_usage(results, history, now)
 
     # Meridian was read only if a due provider asked for it.
@@ -2369,10 +2862,14 @@ def main(argv: list[str]) -> int:
         "fatal": None,
         "forecast": forecast,
         **_rotations(providers, meridian if asked_meridian else None),
-        "cliVersion": version_future.result(),
+        "cliVersion": version_future.result() if version_future else None,
+        "detected": [{"id": p, "name": _provider_name(p)} for p in detected],
     }
-    if cli_missing and not served:
-        out["fatal"] = _cli_missing_fatal(cli, asked_meridian and meridian.snapshot() is None)
+    cli_asked = [p for p in providers if p in KNOWN_PROVIDERS]
+    if cli_asked and cli_missing and not served:
+        out["fatal"] = _cli_missing_fatal(
+            cli, asked_meridian and meridian.snapshot() is None,
+            args.usage_source == "omp" and any(map(_omp_served, cli_asked)))
     json.dump(out, sys.stdout)
     sys.stdout.write("\n")
     return 0

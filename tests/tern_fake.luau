@@ -49,7 +49,7 @@ do
 			error("can't encode a " .. type(v))
 		end
 		local parts = {}
-		if arrays[v] or #v > 0 or next(v) == nil then
+		if arrays[v] or #v > 0 then
 			for _, x in v do
 				table.insert(parts, encode(x))
 			end

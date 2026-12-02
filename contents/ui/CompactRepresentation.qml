@@ -25,13 +25,13 @@ Item {
     // user's ordering ("codex:primary, claude:primary, codex:secondary") still
     // produces a clean group-by-provider layout.
     function _iconFor(pid) {
-        return Qt.resolvedUrl("../icons/" + pid + ".svg")
+        return root.providerIcon(pid)
     }
 
-    // Canonical provider display order, applied regardless of how the user's
-    // config list happens to be sorted — keeps tray ordering consistent with
-    // the popup, tooltip, and settings layout.
-    readonly property var _canonicalOrder: ["claude", "codex", "zai", "opencodego", "openrouter", "kilo"]
+    // Display order follows the detected providers, regardless of how the
+    // user's config list happens to be sorted — keeps tray ordering consistent
+    // with the popup, tooltip, and settings layout.
+    readonly property var _canonicalOrder: (root.detectedProviders || []).map(function (p) { return p.id })
 
     readonly property var groups: {
         // Usage tracking off: no meters; the fallback icon keeps the applet visible.
@@ -114,6 +114,8 @@ Item {
             var key = String(keys[k])
             var parts = key.split(":")
             var pid = parts[0]
+            // Switched off or no longer detected: no meter until it is back.
+            if (!root.providerEnabled(pid)) continue
             if ((pid === "codex" || pid === "claude") && parts.length === 2) {
                 var accountRecords = byId[pid] || []
                 var expanded = false

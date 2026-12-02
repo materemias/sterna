@@ -8,6 +8,7 @@ import org.kde.plasma.plasmoid
 KCM.SimpleKCM {
     property bool   cfg_enableUsage: true
     property string cfg_cliPath: "/usr/bin/codexbar"
+    property bool   cfg_ompUsage: true
     property int    cfg_refreshSeconds: 30
 
     // The popup's "Turn off usage tracking" writes the setting while this
@@ -28,7 +29,23 @@ KCM.SimpleKCM {
             onToggled: cfg_enableUsage = checked
         }
         QQC2.Label {
-            text: "Fetches provider usage through the codexbar CLI and shows it in the popup, panel and tooltip. Turn it off if the CLI isn't installed or you track usage elsewhere; Agents and History keep working."
+            text: "Fetches provider usage through omp and the codexbar CLI and shows it in the popup, panel and tooltip. Turn it off if neither is installed or you track usage elsewhere; Agents and History keep working."
+            wrapMode: Text.WordWrap
+            Layout.fillWidth: true
+            opacity: 0.55
+            font.pixelSize: Kirigami.Theme.smallFont.pixelSize
+        }
+
+        QQC2.Switch {
+            objectName: "ompUsageSwitch"
+            Kirigami.FormData.label: "omp:"
+            enabled: cfg_enableUsage
+            text: "Read usage from omp first"
+            checked: cfg_ompUsage
+            onToggled: cfg_ompUsage = checked
+        }
+        QQC2.Label {
+            text: "Claude, Codex, z.ai and OpenCode Go come from omp usage. The codexbar CLI serves the other providers, and these when omp is not installed or has no reading. Off uses the codexbar CLI only."
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
             opacity: 0.55

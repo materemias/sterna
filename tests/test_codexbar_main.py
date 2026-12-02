@@ -41,7 +41,8 @@ class MainLifecycleTest(unittest.TestCase):
                 popup = ("FullRepresentation.qml", "ProviderSection.qml", "HistorySection.qml",
                          "UsageSetup.qml") if views == "popup" else ()
                 for name in ("CompactRepresentation.qml", "AgentsSection.qml", "SectionCard.qml",
-                             "AgentTitle.qml", "TurnBubble.qml", "configTray.qml") + popup:
+                             "AgentTitle.qml", "TurnBubble.qml", "configTray.qml",
+                             "configProviders.qml") + popup:
                     shutil.copy2(ROOT / "contents/ui" / name, root / "ui" / name)
                 if not popup:
                     put("ui/FullRepresentation.qml", "import QtQuick\nItem {\n"
@@ -127,32 +128,40 @@ cache = "--cache-only" in args
 calls = root / "calls"
 with calls.open("a") as output:
     output.write(json.dumps({"backend": backend, "cache": cache}) + "\\n")
+with (root / "argv").open("a") as output:
+    output.write(json.dumps(args) + "\\n")
 history = [json.loads(line) for line in calls.read_text().splitlines()]
 number = len(history)
 normal = sum(call["backend"] == backend and not call["cache"] for call in history)
 test = json.loads((root / "scenario.json").read_text())
+# Every provider the helper knows is detected unless a scenario says otherwise.
+detected = (test or {}).get("detected", [{"id": i, "name": n} for i, n in (
+    ("claude", "Claude"), ("codex", "Codex"), ("zai", "z.ai"), ("opencodego", "OpenCode Go"),
+    ("openrouter", "OpenRouter"), ("kilo", "Kilo"), ("typesafe", "TypeSafe"))])
+def emit(payload):
+    print(json.dumps(dict({"detected": detected}, **payload)))
 # Slow enough for a 20 ms fixture tick to see the fetch in flight. Scenarios
 # that only act between fetches set fetchDelay 0.
 time.sleep((test or {}).get("fetchDelay", 0.15))
 snapshots = (test or {}).get("freshSnapshots", {}).get(backend, [])
 if snapshots and not cache:
-    print(json.dumps(snapshots[min(normal - 1, len(snapshots) - 1)]))
+    emit(snapshots[min(normal - 1, len(snapshots) - 1)])
     sys.exit(0)
 cached = (test or {}).get("cacheSnapshots", {}).get(backend, [])
 if cached and cache:
     reads = sum(call["backend"] == backend and call["cache"] for call in history)
-    print(json.dumps(cached[min(reads - 1, len(cached) - 1)]))
+    emit(cached[min(reads - 1, len(cached) - 1)])
     sys.exit(0)
 if test and test.get("failure") is not None and normal >= 2:
     if cache:
         if test.get("recoveryFails"):
             print("cache validation failed", file=sys.stderr)
             sys.exit(1)
-        print(json.dumps({"providers": test.get("recoveryProviders", []),
-            "cacheOnly": True, "fatal": None, "codexRotation": None}))
+        emit({"providers": test.get("recoveryProviders", []),
+            "cacheOnly": True, "fatal": None, "codexRotation": None})
     elif test["failure"] == "fatal":
-        print(json.dumps({"providers": [], "cacheOnly": False,
-            "fatal": {"message": "credentials changed"}, "codexRotation": None}))
+        emit({"providers": [], "cacheOnly": False,
+            "fatal": {"message": "credentials changed"}, "codexRotation": None})
         sys.exit(1)
     else:
         print(test["failure"])
@@ -172,16 +181,19 @@ rotation = None if cache or mode is None else {
 now = datetime.datetime.now(datetime.timezone.utc).isoformat()
 scope = "b" if test and test.get("switchScope") and normal >= 2 else "a"
 percent = 80 if test and test.get("usageNotifications") else number
-print(json.dumps({"updatedAt": now, "fatal": None, "cacheOnly": cache,
+emit({"updatedAt": now, "fatal": None, "cacheOnly": cache,
     "providers": [{"id": "codex", "ok": True, "sourceScope": scope * 64,
         "stale": cache, "primary": {"usedPercent": percent}, "updatedAt": now}],
-    "codexRotation": rotation, "cliVersion": backend}))
+    "codexRotation": rotation, "cliVersion": backend})
 ''')
             if real_fetch:
                 # Keep the real helper, normalization, cache and flock claim path.
                 # Kilo has no Meridian/Claude or forecast HTTP fallback.
                 for name in ("codexbar_fetch.py", "state_paths.py"):
                     shutil.copy2(ROOT / "contents/scripts" / name, root / "scripts" / name)
+                # A configured API key makes Kilo the one detected provider.
+                put(".codexbar/config.json", json.dumps(
+                    {"version": 1, "providers": [{"id": "kilo", "apiKey": "test"}]}))
                 put("bin/codexbar", '''#!/usr/bin/env python3
 import datetime, json, pathlib, sys
 root = pathlib.Path(__file__).parent.parent
@@ -356,6 +368,9 @@ runpy.run_path(str(root / "real_codexbar_fetch.py"), run_name="__main__")
             self.assertIn("PASS actual main", output)
             call_path = root / "scripts/calls"
             calls = [json.loads(line) for line in call_path.read_text().splitlines()] if call_path.exists() else []
+            argv_path = root / "scripts/argv"
+            self.argv = ([json.loads(line) for line in argv_path.read_text().splitlines()]
+                         if argv_path.exists() else [])
             notifications = root / "bin/notifications"
             return calls, ([json.loads(line) for line in notifications.read_text().splitlines()]
                            if notifications.exists() else [])
@@ -843,30 +858,44 @@ runpy.run_path(str(root / "real_codexbar_fetch.py"), run_name="__main__")
             "auto · IDLE → confirm · IDLE",
         ])
 
-    def test_disabling_codex_clears_status_and_reenabling_is_silent(self):
+    def test_disabling_every_provider_polls_detection_without_usage_and_reenabling_is_silent(self):
         calls, notifications = self.applet('''
                 if (fixture.freshFetches < 1 || app.cacheRestoring || app.loading) return
                 if (fixture.stage === 0) {
-                    Plasmoid.configuration.enableCodex = false
-                    check(app.snapshot.codexRotation === null
+                    Plasmoid.configuration.disabledProviders = ["claude", "codex", "zai", "opencodego",
+                        "openrouter", "kilo", "typesafe"]
+                    check(app.snapshot.codexRotation === null && app.snapshot.providers.length === 0
                             && app.ompModeNotificationState.mode === null,
-                        "disabling Codex must immediately clear status and comparison baseline")
-                    app.refresh()
-                    check(!app.loading && app.snapshot.providers.length === 0,
-                        "empty provider selection must not launch a fetch")
-                    Plasmoid.configuration.enableCodex = true
-                    app.refresh()
+                        "disabling Codex must immediately clear its usage, status and comparison baseline")
+                    // The poll still asks the helper, which then only refreshes detection.
+                    app.refresh(true)
+                    check(app.loading && app.fetchKind === "fresh", "the poll runs: " + app.fetchKind)
                     fixture.stage = 1
                 } else if (fixture.stage === 1) {
-                    check(app.snapshot.codexRotation.mode === "TARGET"
-                            && app.ompModeNotificationState.mode === "auto · TARGET"
+                    check(app.snapshot.providers.length === 0 && app.snapshot.codexRotation === null
+                            && app.enabledProviders.length === 0 && app.detectedProviders.length === 7,
+                        "a provider switched off is not shown, its detection still is")
+                    Plasmoid.configuration.disabledProviders = []
+                    app.refresh()
+                    fixture.stage = 2
+                } else if (fixture.stage === 2) {
+                    check(app.snapshot.providers.length === 1, "reenabled Codex shows its usage again")
+                    app.refresh()
+                    fixture.stage = 3
+                } else if (fixture.stage === 3) {
+                    check(app.snapshot.codexRotation.mode === "BURN"
+                            && app.ompModeNotificationState.mode === "auto · BURN"
                             && Object.keys(app.pendingNotifications).length === 0,
                         "reenabling Codex establishes a silent fresh baseline")
                     console.log("PASS actual main clears disabled-provider mode baseline")
                     Qt.exit(0)
                 }
 ''')
-        self.assertEqual(len(calls), 3)
+        self.assertEqual([call["cache"] for call in calls], [True, False, False, False, False])
+        poll = self.argv[2]
+        self.assertIn("--min-interval", poll)
+        self.assertEqual(poll[poll.index("--exclude-providers") + 1],
+                         "claude,codex,zai,opencodego,openrouter,kilo,typesafe")
         self.assertEqual(notifications, [])
 
     def test_old_delivery_cannot_settle_new_backend_mode_transition(self):
@@ -1441,7 +1470,7 @@ runpy.run_path(str(root / "real_codexbar_fetch.py"), run_name="__main__")
                     "measured, failed and not yet read providers keep theirs: " + ids)
                 console.log("PASS actual main tray skips unreported windows")
                 Qt.exit(0)
-''', views=True)
+''', {"configuration": {"enableZai": True, "enableOpenRouter": True, "enableKilo": True}}, views=True)
 
     def test_account_over_pace_box_reads_and_migrates_the_all_accounts_flag(self):
         self.applet('''
@@ -1483,7 +1512,142 @@ runpy.run_path(str(root / "real_codexbar_fetch.py"), run_name="__main__")
                     console.log("PASS actual main tray over-pace migration")
                     Qt.exit(0)
                 }
-''', views=True)
+''', {"configuration": {"enableClaude": True}}, views=True)
+
+    def test_legacy_provider_switches_migrate_once_into_disabled_providers(self):
+        for configuration, disabled in (
+            ({}, ["claude", "zai", "opencodego", "openrouter", "kilo", "typesafe"]),
+            ({"providersMigrated": True, "disabledProviders": ["kilo"]}, ["kilo"]),
+        ):
+            with self.subTest(configuration=configuration):
+                self.applet('''
+                if (app.cacheRestoring || app.loading || fixture.freshFetches < 1) return
+                check(Plasmoid.configuration.providersMigrated === true, "migration is recorded")
+                check(JSON.stringify(Plasmoid.configuration.disabledProviders) === ''' + json.dumps(json.dumps(disabled, separators=(",", ":"))) + ''',
+                    "switched-off providers: " + JSON.stringify(Plasmoid.configuration.disabledProviders))
+                console.log("PASS actual main provider migration")
+                Qt.exit(0)
+''', {"configuration": configuration})
+                for args in self.argv:
+                    self.assertNotIn("--providers", args)
+                    self.assertEqual(args[args.index("--exclude-providers") + 1], ",".join(disabled))
+
+    def test_detected_providers_drive_cards_names_and_settings(self):
+        future = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=3)).isoformat()
+
+        def record(provider, percent, **extra):
+            return dict({"id": provider, "ok": True, "sourceScope": provider[0] * 64,
+                         "primary": {"usedPercent": percent, "windowMinutes": 300}}, **extra)
+        detected = [{"id": "claude", "name": "Claude"}, {"id": "codex", "name": "Codex"},
+                    {"id": "github-copilot", "name": "GitHub Copilot"}]
+        snapshot = {"providers": [
+            record("claude", 10), record("codex", 20),
+            record("github-copilot", 96, accountEmail="me@example.test", sourceScope="e" * 64,
+                   primary={"usedPercent": 96, "windowMinutes": 43200, "resetsAt": future}),
+            # Not detected: its record must not show.
+            record("zai", 30)]}
+        calls, notifications = self.applet('''
+                function shown(item, test, out) {
+                    out = out || []
+                    if (!item.visible) return out
+                    if (test(item)) out.push(item)
+                    var kids = item.children || []
+                    for (var i = 0; i < kids.length; i++) shown(kids[i], test, out)
+                    return out
+                }
+                if (fixture.stage === 0) {
+                    if (fixture.freshFetches < 1 || app.loading) return
+                    fixture.popup = app.fullRepresentation.createObject(fixture, { width: 500, height: 600 })
+                    fixture.compact = app.compactRepresentation.createObject(fixture, { width: 400, height: 24 })
+                    var tray = Qt.createComponent(Qt.resolvedUrl("ui/configTray.qml"))
+                    fixture.rows = [tray.createObject(fixture, { cfg_trayIndicators: [] })]
+                    check(fixture.rows[0], "configTray: " + tray.errorString())
+                    var providers = Qt.createComponent(Qt.resolvedUrl("ui/configProviders.qml"))
+                    fixture.section = providers.createObject(fixture, { cfg_disabledProviders: ["claude"] })
+                    check(fixture.section, "configProviders: " + providers.errorString())
+                    fixture.stage = 1
+                } else if (fixture.stage === 1) {
+                    if (fixture.rows[0].accountsLoading || fixture.section.detected === null
+                            || Object.keys(app.pendingNotifications).length) return
+                    check(JSON.stringify(app.enabledProviders) === JSON.stringify(["codex", "github-copilot"]),
+                        "detected minus switched off, in detected order: " + JSON.stringify(app.enabledProviders))
+                    var ids = shown(fixture.popup, function(i) {
+                        return i.subheading !== undefined && i.record !== undefined && !!i.record.id
+                    }).map(function(s) { return s.record.id })
+                    check(ids.indexOf("github-copilot") >= 0 && ids.indexOf("codex") >= 0,
+                        "detected providers show their cards: " + ids)
+                    check(ids.indexOf("claude") < 0, "a switched-off provider has no card: " + ids)
+                    check(ids.indexOf("zai") < 0, "an undetected provider has no card: " + ids)
+                    check(shown(fixture.popup, function(i) { return i.text === "GITHUB COPILOT" }).length >= 1,
+                        "the unknown provider's card carries its detected name")
+                    check(shown(fixture.popup, function(i) { return i.text === "Monthly" }).length >= 1,
+                        "its window is labeled by length")
+                    check(app.toolTipSubText.indexOf("<b>GitHub Copilot</b>") >= 0, "tooltip: " + app.toolTipSubText)
+
+                    Plasmoid.configuration.trayIndicators = ["github-copilot:primary", "claude:primary", "zai:primary"]
+                    var groups = fixture.compact.groups
+                    check(groups.length === 1 && groups[0].providerId === "github-copilot"
+                        && groups[0].icon === "network-server-symbolic" && groups[0].windows[0].pct === 96,
+                        "only enabled providers keep tray meters: " + JSON.stringify(groups))
+
+                    var page = fixture.rows[0]
+                    var meter = findAll(page, function(i) { return i.key === "github-copilot:primary" && i.isOn !== undefined })[0]
+                    check(meter && meter.visible && meter.text === "Primary window",
+                        "a detected unknown provider gets generic tray meters")
+                    var zai = findAll(page, function(i) { return i.key === "zai:primary" && i.isOn !== undefined })[0]
+                    check(zai && !zai.visible, "an undetected provider's tray meters are hidden")
+
+                    var settings = fixture.section
+                    var copilot = find(settings, "provider:github-copilot")[0]
+                    var claude = find(settings, "provider:claude")[0]
+                    check(copilot && copilot.checked && copilot.text === "GitHub Copilot",
+                        "a detected provider is listed, on")
+                    check(claude && !claude.checked, "a switched-off provider is listed, off")
+                    check(find(settings, "provider:zai").length === 0, "an undetected provider is not listed")
+                    check(!find(settings, "providersNote")[0].visible, "no note with providers detected")
+                    claude.toggle()
+                    claude.toggled()
+                    copilot.toggle()
+                    copilot.toggled()
+                    check(JSON.stringify(settings.cfg_disabledProviders) === JSON.stringify(["github-copilot"]),
+                        "switches edit the disabled list: " + JSON.stringify(settings.cfg_disabledProviders))
+                    console.log("PASS actual main detected providers")
+                    Qt.exit(0)
+                }
+''', {"configuration": {"providersMigrated": True, "disabledProviders": ["claude"], "showAgents": True},
+      "detected": detected, "usageNotifications": True, "fetchDelay": 0,
+      "freshSnapshots": {"/backend-a": [snapshot]}}, views="popup")
+        app_calls = self.argv[:2]
+        self.assertEqual([("--cache-only" in args) for args in app_calls], [True, False])
+        for args in app_calls:
+            self.assertNotIn("--providers", args)
+            self.assertEqual(args[args.index("--exclude-providers") + 1], "claude")
+        settings_calls = self.argv[2:]
+        self.assertEqual(len(settings_calls), 2)
+        for args in settings_calls:
+            self.assertIn("--cache-only", args)
+            self.assertEqual(args[args.index("--exclude-providers") + 1], "")
+        self.assertEqual(len(notifications), 1, notifications)
+        self.assertTrue(any("GitHub Copilot · me@example.test · Monthly" in part for part in notifications[0]),
+                        notifications)
+
+    def test_settings_note_when_no_provider_is_detected(self):
+        self.applet('''
+                if (fixture.stage === 0) {
+                    if (app.loading || app.detectedProviders === null) return
+                    var providers = Qt.createComponent(Qt.resolvedUrl("ui/configProviders.qml"))
+                    fixture.section = providers.createObject(fixture, {})
+                    check(fixture.section, "configProviders: " + providers.errorString())
+                    fixture.stage = 1
+                } else if (fixture.section.detected !== null) {
+                    var note = find(fixture.section, "providersNote")[0]
+                    check(note.visible && note.text.indexOf("No provider detected") === 0, "note: " + note.text)
+                    check(app.enabledProviders.length === 0 && !app.providersSelected,
+                        "nothing detected, nothing enabled")
+                    console.log("PASS actual main no provider detected")
+                    Qt.exit(0)
+                }
+''', {"detected": [], "fetchDelay": 0}, views="popup")
 
     def test_typing_after_a_manual_tab_click_returns_to_agents(self):
         self.applet('''
