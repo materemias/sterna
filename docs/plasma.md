@@ -18,8 +18,8 @@ Agents), its Agents list also marks set-aside sessions.
 
 </details>
 
-The tabs work as the README's [Features](../README.md#features) describe; this
-page covers what is Plasma's own.
+The tabs work as [Agents and History](sessions.md) and [Usage](usage.md)
+describe; this page covers what is Plasma's own.
 
 - [Requirements](#requirements)
 - [Install](#install)
@@ -58,7 +58,7 @@ Besides Python 3.10+ and the optional tools in the README's
 3. In the widget's settings, open **Agents** and click **Install**, then run
    `systemctl --user restart plasma-plasmashell.service` once. Agents and
    History stay empty until you do.
-4. [Add credentials](../README.md#provider-credentials) for providers beyond
+4. [Add credentials](usage.md#provider-credentials) for providers beyond
    Claude and Codex. Plasma does not see keys exported in your shell profile.
 
 The `codexbar` path defaults to `/usr/bin/codexbar`, where Arch's
