@@ -7,11 +7,11 @@
         "Category": "System Information",
         "Description": "Multi-provider AI usage and coding-agent sessions in your KDE Plasma system tray.",
         "Icon": "applications-development",
-        "Id": "io.github.materemias.codexbaragentview",
-        "Name": "CodexBar AgentView",
-        "Version": "1.0.2",
+        "Id": "io.github.materemias.sterna",
+        "Name": "Sterna",
+        "Version": "2.0.0",
         "License": "MIT",
-        "Website": "https://github.com/materemias/codexbar-agentview"
+        "Website": "https://github.com/materemias/sterna"
     },
     "X-Plasma-API-Minimum-Version": "6.0"
 }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.0.0 (2026-12-04)
+
 ### Breaking
 
 - CodexBar AgentView is now Sterna: after updating, reinstall the omp extension, restart omp.

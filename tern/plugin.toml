@@ -1,15 +1,15 @@
 schema = 1
-id = "codexbar-agentview"
-name = "CodexBar AgentView"
-version = "1.0.2"
-description = "AI provider usage, coding-agent sessions and what set-aside sessions wait for, from the CodexBar AgentView helpers."
+id = "sterna"
+name = "Sterna"
+version = "2.0.0"
+description = "Coding-agent sessions you can search and jump to, set-aside sessions that come back when their wait fires, and AI provider usage."
 icon = "gauge"
 host = "host.luau"
 window = "window.luau"
-styles = ["codexbar.css"]
+styles = ["sterna.css"]
 
 [[blocks]]
 id = "dashboard"
-title = "CodexBar AgentView"
+title = "Sterna"
 icon = "gauge"
 palette = true
