@@ -1,18 +1,20 @@
-# CodexBar AgentView
+# Sterna
 
-KDE Plasma 6 applet and Tern plugin showing AI provider usage (from the upstream `codexbar` CLI) and live coding-agent sessions.
+KDE Plasma 6 applet and Tern plugin showing AI provider usage (from omp and the upstream `codexbar` CLI), live coding-agent sessions and set-aside sessions.
 
-Identities: applet `io.github.materemias.codexbaragentview`, Tern plugin `codexbar-agentview`, URL scheme `codexbar-agentview://`. Our state lives in `$XDG_STATE_HOME/codexbar-agentview` (`contents/scripts/state_paths.py`). `~/.codexbar/` belongs to the CodexBar CLI; only read its `config.json`.
+Identities: applet `io.github.materemias.sterna`, Tern plugin `sterna`, URL scheme `sterna://`. Our state lives in `$XDG_STATE_HOME/sterna` (`contents/scripts/state_paths.py`). `~/.codexbar/` belongs to the CodexBar CLI; only read its `config.json`.
+
+Formerly CodexBar AgentView (`codexbar-agentview`, earlier `codexbar`). Those names stay only where they migrate old installs: `state_paths.FORMER_NAME`, the settings carry-over at the top of `tern/host.luau`, `FORMER_ID`, `relink` and the widget bar rename in `sterna_update.py`, the `LEGACY_*` and `FORMER_*` names in `install_integration.py`, and the upgrade sections of the README and `docs/plasma.md`. `tern/window.luau` accepts `codexbar-agentview://card/` links for 2.0 only; remove that in 2.1. A CodexBar mention anywhere else means the upstream CLI.
 
 ## Architecture
 
-- `codexbar_fetch.py` is the only provider normalization path and `contents/config/main.xml` the only config schema; extend them rather than adding another.
-- QML never writes `agents.json`; dismissal goes through `codexbar_agents.py --dismiss` under the writer lock.
+- `sterna_fetch.py` is the only provider normalization path and `contents/config/main.xml` the only config schema; extend them rather than adding another.
+- QML never writes `agents.json`; dismissal goes through `sterna_agents.py --dismiss` under the writer lock.
 - Run processes from QML through `native/` (`QProcess`): unique executable DataSource names make Plasma's metadata grow.
 - Usage fetches are expensive: each is a Claude OAuth call, and a rate-limited one starts a real Claude Code session. The applet polls; the Tern plugin reads the cache and fetches only when nothing measured usage for 2 × `refreshSeconds`. The `fetch_claim` lock keeps every poller to one fetch per provider per interval.
-- Meridian is optional and read once per refresh (`_Meridian` in `codexbar_fetch.py`). Every Claude fact (roster, usage, saved resets, email, plan) is Meridian first, then omp, then the login directory, then Anthropic or the CLI; per-login-directory facts go through `_ClaudeLogin` on the Meridian and CLI paths, so add new ones there. Saved resets need Meridian 1.87+, else one Anthropic ask per account per hour. Its ChatGPT seats add Codex accounts; omp's or the CLI's reading wins per email. A missing CLI is fatal only when Meridian and omp served nothing either. Keep the Meridian compatibility table in `docs/usage.md` current.
+- Meridian is optional and read once per refresh (`_Meridian` in `sterna_fetch.py`). Every Claude fact (roster, usage, saved resets, email, plan) is Meridian first, then omp, then the login directory, then Anthropic or the CLI; per-login-directory facts go through `_ClaudeLogin` on the Meridian and CLI paths, so add new ones there. Saved resets need Meridian 1.87+, else one Anthropic ask per account per hour. Its ChatGPT seats add Codex accounts; omp's or the CLI's reading wins per email. A missing CLI is fatal only when Meridian and omp served nothing either. Keep the Meridian compatibility table in `docs/usage.md` current.
 - omp is the first usage source for Claude (after Meridian), Codex, z.ai and OpenCode Go: `_Omp` runs one `omp usage --json` per refresh, mapped by `_omp_record`. The CLI serves the rest, and these whenever omp reports no usable account. The `ompUsage` setting (both frontends) passes `--usage-source codexbar` to skip omp.
-- The Tern plugin passes `--tern` to `codexbar_focus.py`, which skips every KWin step.
+- The Tern plugin passes `--tern` to `sterna_focus.py`, which skips every KWin step.
 - Providers are detected, not fixed: the helper's `detected` list (`_detected_providers`, plus the providers omp last reported, saved in the usage cache) drives both frontends; each stores only an opt-out list, `disabledProviders`. Providers omp reports beyond the known seven keep omp's id and render generically.
 
 ## Development
@@ -39,4 +41,4 @@ Identities: applet `io.github.materemias.codexbaragentview`, Tern plugin `codexb
 - Filtering toggles row `visible`; Repeater models stay unfiltered so typing does not rebuild delegates.
 - Plasma clamps popup height: keep usage sections compact.
 - Claude OAuth fetches take about 16 s; keep the helper timeout at 30 s or more.
-- Plasma and Tern run separate copies of `codexbar_agents.py` on one `agents.json`. Bump `WRITER_REVISION` when a sweep's output changes meaning; an older copy then refuses to overwrite it.
+- Plasma and Tern run separate copies of `sterna_agents.py` on one `agents.json`. Bump `WRITER_REVISION` when a sweep's output changes meaning; an older copy then refuses to overwrite it.

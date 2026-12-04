@@ -13,11 +13,11 @@ PLUGIN = ROOT / "build/package/contents/ui/process"
 KCMUTILS = Path("/usr/lib/qt6/qml/org/kde/kcmutils/qmldir")
 
 
-@unittest.skipUnless(Path(QML).is_file() and (PLUGIN / "libcodexbarprocess.so").is_file(),
+@unittest.skipUnless(Path(QML).is_file() and (PLUGIN / "libsternaprocess.so").is_file(),
                      "Build the native package and install the Qt 6 qml tool first")
 class IntegrationActionsTest(unittest.TestCase):
     def test_bursts_serialize_but_later_click_runs(self):
-        with tempfile.TemporaryDirectory(prefix="codexbar-actions-") as directory:
+        with tempfile.TemporaryDirectory(prefix="sterna-actions-") as directory:
             root = Path(directory)
             (root / "ui").mkdir()
             (root / "scripts").mkdir()
@@ -77,18 +77,18 @@ Item {
                              ["call", "call"])
 
 
-@unittest.skipUnless(Path(QML).is_file() and (PLUGIN / "libcodexbarprocess.so").is_file() and KCMUTILS.is_file(),
+@unittest.skipUnless(Path(QML).is_file() and (PLUGIN / "libsternaprocess.so").is_file() and KCMUTILS.is_file(),
                      "Build the native package and install the Qt 6 qml tool and KCMUtils first")
 class AboutCompanionsTest(unittest.TestCase):
     def test_about_lists_what_the_helper_found(self):
-        with tempfile.TemporaryDirectory(prefix="codexbar-about-") as directory:
+        with tempfile.TemporaryDirectory(prefix="sterna-about-") as directory:
             root = Path(directory)
             (root / "ui").mkdir()
             (root / "scripts").mkdir()
             for name in ("configAbout.qml", "Command.js"):
                 shutil.copy2(ROOT / "contents/ui" / name, root / "ui" / name)
             (root / "ui/process").symlink_to(PLUGIN, target_is_directory=True)
-            (root / "scripts/codexbar_companions.py").write_text(
+            (root / "scripts/sterna_companions.py").write_text(
                 "import json\n"
                 "print(json.dumps({'companions': ["
                 "{'id': 'tern-awui', 'name': 'tern-awui', 'url': 'https://example.com/a', 'benefit': 'b',"

@@ -5,7 +5,7 @@
 # ///
 """Films the Tern take for docs/tern.mp4 and docs/tern.gif: this checkout's tern/ plugin in a real
 Tern window, on a private session daemon with a scratch HOME, so your windows, sessions, usage and
-CodexBar AgentView state stay out of it. The window holds a made-up workspace whose panes run
+Sterna state stay out of it. The window holds a made-up workspace whose panes run
 stand-in agents (this script's --pane mode); agents.json and usage_cache.json are fixtures it
 writes. A `python3` shim first on the daemon's PATH turns the plugin's /proc sweeps into a rewrite
 of the fixture and its usage fetches into cache reads. $SHELL runs History's restores with `omp`,
@@ -13,7 +13,7 @@ of the fixture and its usage fetches into cache reads. $SHELL runs History's res
 window is shot about ten times a second; the frames, captions, key presses and camera framings go
 to WORK/timeline.json for film/compose.py.
 
-    uv run film/take_tern.py [WORK]     (default /tmp/codexbar-agentview-film-tern)
+    uv run film/take_tern.py [WORK]     (default /tmp/sterna-film-tern)
     uv run film/compose.py tern [WORK]
 
 Needs Tern and a Wayland session: it opens a Tern window on your desktop for about a minute.
@@ -43,10 +43,10 @@ PROVIDERS = ["claude", "codex", "zai", "opencodego", "openrouter", "kilo"]
 NAMES = {"claude": "Claude Code", "codex": "Codex", "omp": "omp"}
 # The widget bar: the plugin's widgets, then its status segment at the far end. No directory widget:
 # the working folder is the take's scratch folder, not a project's.
-WIDGETS = [{"id": "codexbar-agentview/claude", "style": "ring"}, {"id": "codexbar-agentview/claude-7d", "style": "graph"},
-           {"id": "codexbar-agentview/codex", "style": "graph"},
-           {"id": "codexbar-agentview/agents"}, {"id": "codexbar-agentview/on-me"},
-           {"id": "codexbar-agentview/restore"}, {"id": "spacer"}, {"id": "status"}]
+WIDGETS = [{"id": "sterna/claude", "style": "ring"}, {"id": "sterna/claude-7d", "style": "graph"},
+           {"id": "sterna/codex", "style": "graph"},
+           {"id": "sterna/agents"}, {"id": "sterna/on-me"},
+           {"id": "sterna/restore"}, {"id": "spacer"}, {"id": "status"}]
 
 # The made-up workspace: one tab per project, a pane per live session. `turns` are the session's
 # last messages as the peek shows them; `ago` is minutes since its state changed.
@@ -109,7 +109,7 @@ HISTORY = [
      "turns": [("user", "text", "Alerts fire on every deploy. Tune the thresholds."),
                ("assistant", "text", "Error-rate alerts now wait five minutes after a deploy before they fire.")]},
 ]
-# Sessions set aside, by title, with the `codexbar_waiting.py add` arguments that set them aside:
+# Sessions set aside, by title, with the `sterna_waiting.py add` arguments that set them aside:
 # one back on you (a check that already passed), one waiting on someone, one for when you have time.
 # None needs the network or a prompt, so no agent is ever asked anything.
 WAITS = [
@@ -123,7 +123,7 @@ RESUME_PREFIXES = {"claude": ("claude", "--resume"), "codex": ("codex", "resume"
 
 
 def resume_command(provider: str, sid: str, cwd: str) -> str:
-    """codexbar_agents._resume_command for a proven identity, which launch checks against."""
+    """sterna_agents._resume_command for a proven identity, which launch checks against."""
     return f"{shlex.join(['cd', '--', cwd])} && {shlex.join([*RESUME_PREFIXES[provider], sid])}"
 
 
@@ -222,7 +222,7 @@ class Take:
         self.work = work
         self.home = work / "home"
         self.state = self.home / ".local/state"
-        self.state_dir = self.state / "codexbar-agentview"
+        self.state_dir = self.state / "sterna"
         self.bin = work / "bin"
         self.sock = work / "win.sock"
         self.daemon_sock = work / "d.sock"
@@ -261,9 +261,9 @@ class Take:
             # film/take_tern.py: the plugin's helpers never scan /proc or fetch usage in the film.
             echo "$*" >> {shlex.quote(str(log))}
             case "$1" in
-            */codexbar_agents.py)
+            */sterna_agents.py)
               for a in "$@"; do [ "$a" = --once ] && exec {PYTHON} {shlex.quote(str(TAKE))} --refresh {shlex.quote(str(self.work))}; done ;;
-            */codexbar_fetch.py)
+            */sterna_fetch.py)
               for a in "$@"; do [ "$a" = --cache-only ] && exec {PYTHON} "$@"; done
               exec {PYTHON} "$@" --cache-only ;;
             esac
@@ -314,10 +314,11 @@ class Take:
                 "state": s.get("state", "idle"), "ago": s["ago"], "options": s.get("options"),
             }
         write_json(self.work / "sessions.json", self.sessions)
+        self.write_logins()
         self.write_usage()
 
         (self.config / "plugins").mkdir(parents=True)
-        (self.config / "plugins/codexbar-agentview.path").write_text(str(REPO / "tern"))
+        (self.config / "plugins/sterna.path").write_text(str(REPO / "tern"))
         # A blinking cursor would be on in one shot and off in the next.
         (self.config / "settings.json").write_text(json.dumps(
             {"theme": "Dark", "widgets": WIDGETS, "plugins_disabled": ["agents"], "new_tabs": "Home",
@@ -333,12 +334,21 @@ class Take:
             "div#banners.tn-bn-stack, div#banners.tn-bn-stack > div.tn-bn { display: none !important; }\n"
             ".tn-glow { display: none !important; }\n")
 
+    def write_logins(self):
+        """Made-up logins for the film's providers: Sterna lists only the providers it detects."""
+        for folder in (".claude", ".codex", ".codexbar"):
+            (self.home / folder).mkdir(parents=True, exist_ok=True)
+        write_json(self.home / ".claude/.credentials.json", {"claudeAiOauth": {"accessToken": "film"}})
+        write_json(self.home / ".codex/auth.json", {"tokens": {"access_token": "film"}})
+        write_json(self.home / ".codexbar/config.json", {"version": 1, "providers": [
+            {"id": p, "enabled": True, "apiKey": "film"} for p in PROVIDERS if p not in ("claude", "codex")]})
+
     def write_usage(self):
         """usage_cache.json as the fetcher writes it, measured a minute ago, under the account
         scope the fetcher computes in the film's environment, with a run-length history behind each
         window's recent consumption."""
         scope = subprocess.run(
-            [PYTHON, "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); import codexbar_fetch as f; "
+            [PYTHON, "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); import sterna_fetch as f; "
              "print(json.dumps(f._usage_cache_scopes(sys.argv[2], sys.argv[3].split(','))))",
              str(SCRIPTS), "/usr/bin/codexbar", ",".join(PROVIDERS)],
             env=self.env, capture_output=True, text=True, check=True)
@@ -416,7 +426,7 @@ class Take:
         self.ctl("ready")
         self.ctl("resize", str(self.size[0]), str(self.size[1]))
         self.ctl("font", str(self.font))
-        self.ctl("css", "codexbar-agentview-film", str(self.work / "film.css"))
+        self.ctl("css", "sterna-film", str(self.work / "film.css"))
         # Opaque, as the README's screenshots: glass lets your desktop through.
         self.ctl("style", "solid")
 
@@ -535,7 +545,7 @@ class Take:
     def set_aside(self):
         """Sets WAITS's sessions aside through the CLI, as Ctrl+Alt+B would, and ticks once so the
         passed check is back on you before the take starts."""
-        cli = [PYTHON, str(SCRIPTS / "codexbar_waiting.py")]
+        cli = [PYTHON, str(SCRIPTS / "sterna_waiting.py")]
         ids = {s["title"]: s for s in SESSIONS}
         for title, args in WAITS:
             s = ids[title]
@@ -602,7 +612,7 @@ class Take:
         Tern's keymap, so the command bound to `caps` runs as its key would run it."""
         self.event("key", keys=list(caps))
         time.sleep(0.12)
-        self.ctl("plugins", "run", f"plugin.codexbar-agentview.{name}")
+        self.ctl("plugins", "run", f"plugin.sterna.{name}")
 
     def type(self, text: str, pause=0.11):
         for i, ch in enumerate(text):
@@ -670,7 +680,7 @@ class Take:
         shooter.start()
         try:
             self.cut(scene="wide", wait=False)
-            self.caption("CodexBar AgentView for Tern", "Usage and agents, always in view.")
+            self.caption("Sterna for Tern", "Usage and agents, always in view.")
             time.sleep(2.6)
 
             self.caption("Widget bar", "Who needs you, at a glance.")
@@ -747,7 +757,7 @@ class Take:
             self.cut()
             time.sleep(0.6)
 
-            self.caption("CodexBar AgentView for Tern", "Never leave the keyboard.")
+            self.caption("Sterna for Tern", "Never leave the keyboard.")
             self.cut(scene="wide")
             time.sleep(2.6)
         finally:
@@ -815,4 +825,4 @@ if __name__ == "__main__":
     elif sys.argv[1:2] == ["--pane"]:
         pane(Path(sys.argv[2]), sys.argv[3], "--resumed" in sys.argv[4:])
     else:
-        Take(Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp/codexbar-agentview-film-tern").resolve()).run()
+        Take(Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp/sterna-film-tern").resolve()).run()

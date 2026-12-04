@@ -121,21 +121,9 @@ Item {
             spacing: Kirigami.Units.smallSpacing
 
             PC3.Label {
-                text: "CodexBar AgentView"
+                text: "Sterna"
                 font.pixelSize: Kirigami.Theme.defaultFont.pixelSize * 1.3
                 font.weight: Font.Bold
-                Layout.alignment: Qt.AlignBaseline
-            }
-            PC3.Label {
-                // codexbar CLI version, not the applet package version.
-                text: {
-                    var v = root.snapshot ? root.snapshot.cliVersion : null
-                    return typeof v === "string" && v.length > 0 ? "v" + v : ""
-                }
-                visible: root.usageEnabled && text.length > 0
-                font.pixelSize: Kirigami.Theme.smallFont.pixelSize
-                textFormat: Text.PlainText
-                opacity: 0.55
                 Layout.alignment: Qt.AlignBaseline
             }
             Item {

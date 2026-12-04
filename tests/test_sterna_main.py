@@ -17,11 +17,11 @@ PLUGIN = ROOT / "build/package/contents/ui/process"
 SCENARIO_SECONDS = 6
 
 
-@unittest.skipUnless(Path(QML).is_file() and (PLUGIN / "libcodexbarprocess.so").is_file(),
+@unittest.skipUnless(Path(QML).is_file() and (PLUGIN / "libsternaprocess.so").is_file(),
                      "Build the native package and install the Qt 6 qml tool first")
 class MainLifecycleTest(unittest.TestCase):
     def applet(self, scenario, helper_case=None, views=False, real_fetch=False):
-        with tempfile.TemporaryDirectory(prefix="codexbar-main-") as directory:
+        with tempfile.TemporaryDirectory(prefix="sterna-main-") as directory:
             root = Path(directory)
 
             def put(name, text):
@@ -52,11 +52,11 @@ class MainLifecycleTest(unittest.TestCase):
                 for name in ("FullRepresentation", "CompactRepresentation"):
                     put(f"ui/{name}.qml", "import QtQuick\nItem { property bool tooltipHovered: false }\n")
             if helper_case and "waitingView" in helper_case:
-                put("state/codexbar-agentview/waiting_view.json", json.dumps(helper_case["waitingView"]))
+                put("state/sterna/waiting_view.json", json.dumps(helper_case["waitingView"]))
             if helper_case and "agentsJson" in helper_case:
-                put("state/codexbar-agentview/agents.json", json.dumps(helper_case["agentsJson"]))
+                put("state/sterna/agents.json", json.dumps(helper_case["agentsJson"]))
                 # The scan only succeeds: agents.json above is what it wrote.
-                put("scripts/codexbar_agents.py", "import sys\n"
+                put("scripts/sterna_agents.py", "import sys\n"
                     "if '--history-limit' in sys.argv:\n"
                     "    sys.exit('the helper keeps its own history cap: ' + ' '.join(sys.argv[1:]))\n")
             # Replace desktop integration only; root bindings, callbacks, reducers,
@@ -120,7 +120,7 @@ Item {
             put(module + "VirtualDesktopInfo.qml", "import QtQuick\nQtObject {\n"
                 "property var desktopIds: []\nproperty var currentDesktop: 0\n}\n")
             put("scripts/scenario.json", json.dumps(helper_case))
-            put("scripts/codexbar_fetch.py", '''import datetime, json, pathlib, sys, time
+            put("scripts/sterna_fetch.py", '''import datetime, json, pathlib, sys, time
 root = pathlib.Path(__file__).parent
 args = sys.argv[1:]
 backend = args[args.index("--cli-path") + 1]
@@ -189,7 +189,7 @@ emit({"updatedAt": now, "fatal": None, "cacheOnly": cache,
             if real_fetch:
                 # Keep the real helper, normalization, cache and flock claim path.
                 # Kilo has no Meridian/Claude or forecast HTTP fallback.
-                for name in ("codexbar_fetch.py", "state_paths.py"):
+                for name in ("sterna_fetch.py", "state_paths.py"):
                     shutil.copy2(ROOT / "contents/scripts" / name, root / "scripts" / name)
                 # A configured API key makes Kilo the one detected provider.
                 put(".codexbar/config.json", json.dumps(
@@ -214,7 +214,7 @@ else:
                 shutil.copy2(root / "bin/codexbar", root / "bin/codexbar-b")
                 put("replacement-percent", "67")
                 put("expire-claim.py", '''import os, pathlib
-state = pathlib.Path(os.environ["XDG_STATE_HOME"]) / "codexbar-agentview"
+state = pathlib.Path(os.environ["XDG_STATE_HOME"]) / "sterna"
 (state / "fetch_claim").write_text("0\\n")
 ''')
             put("bin/notify-send", "#!/usr/bin/env python3\n"
@@ -324,7 +324,7 @@ import "ui/process" as Process
                 seed_percent = (helper_case or {}).get("seedPercent", 42)
                 put("provider-percent", str(seed_percent))
                 seed = subprocess.run(
-                    [sys.executable, str(root / "scripts/codexbar_fetch.py"),
+                    [sys.executable, str(root / "scripts/sterna_fetch.py"),
                      "--cli-path", str(root / "bin/codexbar"),
                      "--providers", "kilo", "--min-interval", "3600"],
                     env=env, capture_output=True, text=True, timeout=5)
@@ -333,7 +333,7 @@ import "ui/process" as Process
                                  seed_percent)
                 cache_case = (helper_case or {}).get("seedCache", {})
                 if cache_case:
-                    cache_path = root / "state/codexbar-agentview/usage_cache.json"
+                    cache_path = root / "state/sterna/usage_cache.json"
                     payload = json.loads(cache_path.read_text())
                     record = payload["providers"]["kilo"]["records"][0]
                     record.update(cache_case.get("record", {}))
@@ -347,19 +347,19 @@ import "ui/process" as Process
                 (root / "scripts/calls").unlink()
                 put("provider-percent", "81")
                 if (helper_case or {}).get("expireInitialClaim"):
-                    put("state/codexbar-agentview/fetch_claim", "0\n")
+                    put("state/sterna/fetch_claim", "0\n")
                 if (helper_case or {}).get("delayFirstFresh"):
                     # Delay process startup before the real helper stamps its claim.
                     # The poll Timer still starts naturally with the applet.
-                    shutil.copy2(root / "scripts/codexbar_fetch.py",
-                                 root / "scripts/real_codexbar_fetch.py")
-                    put("scripts/codexbar_fetch.py", '''import pathlib, runpy, sys, time
+                    shutil.copy2(root / "scripts/sterna_fetch.py",
+                                 root / "scripts/real_sterna_fetch.py")
+                    put("scripts/sterna_fetch.py", '''import pathlib, runpy, sys, time
 root = pathlib.Path(__file__).parent
 first = root / "first-fresh-started"
 if "--cache-only" not in sys.argv and not first.exists():
     first.touch()
     time.sleep(0.5)
-runpy.run_path(str(root / "real_codexbar_fetch.py"), run_name="__main__")
+runpy.run_path(str(root / "real_sterna_fetch.py"), run_name="__main__")
 ''')
             result = subprocess.run([QML, str(root / "test.qml")], env=env,
                                     capture_output=True, text=True, timeout=SCENARIO_SECONDS + 9)
@@ -447,7 +447,7 @@ runpy.run_path(str(root / "real_codexbar_fetch.py"), run_name="__main__")
         self.assertEqual(calls, [], "adopting current shared usage must not execute the provider")
         self.assertEqual(len(notifications), 1,
                          "current shared critical usage must notify once across repeated claim refusals")
-        self.assertIn("CodexBar AgentView usage critical", notifications[0])
+        self.assertIn("Sterna usage critical", notifications[0])
         self.assertTrue(any("Kilo" in part and "95%" in part for part in notifications[0]),
                         notifications)
 
@@ -1454,7 +1454,7 @@ runpy.run_path(str(root / "real_codexbar_fetch.py"), run_name="__main__")
                 }
 ''', {"notifyFails": True})
         self.assertEqual(len(notifications), 1, notifications)
-        self.assertIn("CodexBar AgentView: 2 agents waiting for input", notifications[0])
+        self.assertIn("Sterna: 2 agents waiting for input", notifications[0])
 
     def test_tray_skips_windows_a_working_provider_does_not_report(self):
         self.applet('''

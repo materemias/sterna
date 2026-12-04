@@ -1,4 +1,4 @@
-// waitingfor: what this omp session waits for, kept by CodexBar AgentView's codexbar_waiting.py.
+// waitingfor: what this omp session waits for, kept by Sterna's sterna_waiting.py.
 //
 // /wait alone (or Ctrl+Alt+B outside Tern) opens the set-aside menu; FORMS below lists the rest.
 //
@@ -14,7 +14,7 @@ import * as path from "node:path";
 import { jsx, nativeRendering } from "@oh-my-pi/pi-tui";
 
 const SCRIPTS = path.join(path.dirname(fs.realpathSync(import.meta.path)), "..", "contents", "scripts");
-const CLI = path.join(SCRIPTS, "codexbar_waiting.py");
+const CLI = path.join(SCRIPTS, "sterna_waiting.py");
 /** The set-aside items, shared with Tern's picker. */
 const MENU_FILE = path.join(SCRIPTS, "waiting_menu.json");
 const WINDOWS = process.platform === "win32";
@@ -28,7 +28,7 @@ const STATE_ROOT = path.isAbsolute(STATE_BASE)
 	: path.isAbsolute(LOCAL_APP_DATA)
 		? LOCAL_APP_DATA
 		: path.join(os.homedir(), ".local", "state");
-const STATE_DIR = path.join(STATE_ROOT, "codexbar-agentview");
+const STATE_DIR = path.join(STATE_ROOT, "sterna");
 const VIEW_NAME = "waiting_view.json";
 const VIEW_FILE = path.join(STATE_DIR, VIEW_NAME);
 
@@ -234,14 +234,14 @@ function run(file: string, args: string[], options: { timeout: number; cwd?: str
 async function cli(args: string[]) {
 	const { stdout, stderr, message, timedOut } = await run(PYTHON[0], [...PYTHON.slice(1), CLI, ...args], { timeout: CLI_TIMEOUT_MS });
 	// Killed mid-write, it may have saved the change already: a blind retry could add it twice.
-	if (timedOut) throw new Error(`codexbar_waiting.py timed out after ${CLI_TIMEOUT_MS / 1000} s; the change may have been saved: call list before retrying`);
+	if (timedOut) throw new Error(`sterna_waiting.py timed out after ${CLI_TIMEOUT_MS / 1000} s; the change may have been saved: call list before retrying`);
 	let answer;
 	try {
 		answer = JSON.parse(stdout);
 	} catch {
-		throw new Error(stderr.trim().split("\n").pop() || message || "codexbar_waiting.py gave no answer");
+		throw new Error(stderr.trim().split("\n").pop() || message || "sterna_waiting.py gave no answer");
 	}
-	if (answer.ok === false) throw new Error(answer.error ?? "codexbar_waiting.py failed");
+	if (answer.ok === false) throw new Error(answer.error ?? "sterna_waiting.py failed");
 	return answer;
 }
 
@@ -318,7 +318,7 @@ function seconds(duration: string): number {
 
 /**
  * Why the CLI would refuse a repeat every `every` for `span`, before anyone typed the rest; undefined
- * when it wouldn't. It mirrors the limits of codexbar_waiting.py's `_repeat_options`: change both.
+ * when it wouldn't. It mirrors the limits of sterna_waiting.py's `_repeat_options`: change both.
  */
 function repeatError(every: string, span?: string): string | undefined {
 	if (seconds(every) < 60 || seconds(every) > 365 * 86_400) return `A repeat runs every 1m to 365d, not every ${every}.`;
@@ -638,17 +638,17 @@ export function rowText(session, theme, close?, width = Infinity): string {
 
 /**
  * The composer row as Tern draws it natively: a row of the mark, the sentence with the rest muted, and the
- * close verdict as a badge in its tone. codexbar.css styles it by its roles; the row's role names the
- * outcome (`codexbar.wait-row.fulfilled`). With `href`, a click opens it.
+ * close verdict as a badge in its tone. sterna.css styles it by its roles; the row's role names the
+ * outcome (`sterna.wait-row.fulfilled`). With `href`, a click opens it.
  */
 export function rowNode(session, close?, href?: string) {
 	const { mark, text, detail } = rowParts(session);
-	const role = `codexbar.wait-row${TONES[session.outcome] ? `.${session.outcome}` : ""}`;
+	const role = `sterna.wait-row${TONES[session.outcome] ? `.${session.outcome}` : ""}`;
 	const children = [
-		jsx("text", { role: "codexbar.wait-mark", text: mark, wrap: "none" }),
-		jsx("text", { role: "codexbar.wait-text", wrap: "none", spans: [{ t: text, s: "strong" }, ...(detail ? [{ t: ` · ${detail}`, s: "muted" }] : [])] }),
+		jsx("text", { role: "sterna.wait-mark", text: mark, wrap: "none" }),
+		jsx("text", { role: "sterna.wait-text", wrap: "none", spans: [{ t: text, s: "strong" }, ...(detail ? [{ t: ` · ${detail}`, s: "muted" }] : [])] }),
 	];
-	if (close?.text) children.push(jsx("badge", { role: "codexbar.wait-close", text: close.text, tone: CLOSE_TONES[close.verdict] ?? "muted" }));
+	if (close?.text) children.push(jsx("badge", { role: "sterna.wait-close", text: close.text, tone: CLOSE_TONES[close.verdict] ?? "muted" }));
 	return jsx("row", { role, align: "center", gap: "sm", ...(href ? { href, actions: { click: "open" } } : {}), children });
 }
 
@@ -1228,7 +1228,7 @@ const MENU = readMenu();
 
 /** This checkout: its Tern plugin's manifest names the installed version. */
 const CHECKOUT = path.resolve(SCRIPTS, "..", "..");
-/** codexbar_update.py's cache of GitHub's latest release; Tern refreshes it while its update check is on. */
+/** sterna_update.py's cache of GitHub's latest release; Tern refreshes it while its update check is on. */
 const UPDATE_FILE = path.join(STATE_DIR, "update_check.json");
 /** An older answer means nothing checks any more (the update check is off): it says nothing. */
 const UPDATE_STALE_MS = 2 * 86_400_000;
@@ -1262,11 +1262,11 @@ export function updateNotice(now = Date.now()): string | undefined {
 				if (name.startsWith("update_announced-") && name !== marker) fs.rmSync(path.join(STATE_DIR, name), { force: true });
 			}
 		} catch {}
-		// As shlex.quote (codexbar_update.py's commands); cmd.exe and PowerShell take double quotes.
+		// As shlex.quote (sterna_update.py's commands); cmd.exe and PowerShell take double quotes.
 		const safe = WINDOWS ? /^[\w@%+=:,./\\-]+$/ : /^[\w@%+=:,./-]+$/;
 		const where = safe.test(CHECKOUT) ? CHECKOUT : WINDOWS ? `"${CHECKOUT}"` : `'${CHECKOUT.replaceAll("'", "'\\''")}'`;
 		// --ff-only, as Tern's Update: a branch with commits of its own stops instead of merging.
-		return `CodexBar AgentView ${version} is out: update from Tern's settings › About, or \`git -C ${where} pull --ff-only\``;
+		return `Sterna ${version} is out: update from Tern's settings › About, or \`git -C ${where} pull --ff-only\``;
 	} catch {
 		return undefined; // no check yet, no manifest, or announced already
 	}
@@ -1327,8 +1327,8 @@ export default function (pi) {
 		// omp draws widgets in the order they were set: the warning, the row, then the panel.
 		ctx.ui.setWidget(HEALTH, warning && ((_tui, theme) => panelComponent((t) => t.fg("warning", warning), theme)), { placement: "aboveEditor" });
 		// Drawn natively (Tern), the row is a node: a plain click opens the session's card and
-		// codexbar.css shapes it. Drawn as cells, it is rows, linked to the card inside a Tern pane.
-		const href = `codexbar-agentview://card/${sessionId}`;
+		// sterna.css shapes it. Drawn as cells, it is rows, linked to the card inside a Tern pane.
+		const href = `sterna://card/${sessionId}`;
 		const [open, close] = process.env.TERN_PANE ? [`\x1b]8;;${href}\x1b\\`, "\x1b]8;;\x1b\\"] : ["", ""];
 		const widget = (_tui, theme) => {
 			const node = rowNode(session, verdict, href);
@@ -1586,7 +1586,7 @@ export default function (pi) {
 		const move = moves[0];
 		const moveArgs = move ? ["--moved-from", move.from, "--move-reason", move.reason] : [];
 		const activity = activityArgs();
-		// The pid tells codexbar_agents.py which session this omp writes, in any terminal.
+		// The pid tells sterna_agents.py which session this omp writes, in any terminal.
 		const beat = cli(["heartbeat", "--session", sessionId, ...(pane ? ["--pane", pane] : []), "--pid", String(process.pid), "--features", "menu,activity", ...activity, ...moveArgs]).then(
 			(answer) => {
 				reported = activity.join(" ");
@@ -1688,7 +1688,7 @@ export default function (pi) {
 				const session = sessionId;
 				inOrder(() =>
 					heartbeat().catch((error) => {
-						if (ctx && session === sessionId) setPanel(ctx, errorPanel(`waitingfor can't reach codexbar_waiting.py: ${messageOf(error)}`));
+						if (ctx && session === sessionId) setPanel(ctx, errorPanel(`waitingfor can't reach sterna_waiting.py: ${messageOf(error)}`));
 						throw error;
 					}),
 				);

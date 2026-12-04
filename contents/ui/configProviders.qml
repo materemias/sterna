@@ -26,7 +26,7 @@ KCM.SimpleKCM {
     property var detected: null
     property string detectError: ""
     readonly property string fetchScriptPath: Command.localPath(
-        Qt.resolvedUrl("../scripts/codexbar_fetch.py"))
+        Qt.resolvedUrl("../scripts/sterna_fetch.py"))
 
     function providerEnabled(id) {
         return (cfg_disabledProviders || []).indexOf(id) < 0

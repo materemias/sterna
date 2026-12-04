@@ -76,7 +76,7 @@ PlasmoidItem {
     property string agentsError: ""
 
     readonly property string scriptPath: Command.localPath(
-        Qt.resolvedUrl("../scripts/codexbar_fetch.py"))
+        Qt.resolvedUrl("../scripts/sterna_fetch.py"))
     readonly property var stateLocation: StandardPaths.writableLocation(
         StandardPaths.GenericStateLocation)
     readonly property string agentsFileUrl: Command.stateFileUrl(root.stateLocation, "agents.json")
@@ -104,7 +104,7 @@ PlasmoidItem {
         Plasmoid.configuration.includeUntrackedAgents !== false
     onIncludeUntrackedAgentsChanged: root.refreshAgents()
 
-    // Tern integration (waitingfor): codexbar_waiting.py rewrites
+    // Tern integration (waitingfor): sterna_waiting.py rewrites
     // waiting_view.json; the widget only reads it, on the agents cadence.
     // Off, nothing is read and both values stay empty.
     readonly property bool ternIntegration: Plasmoid.configuration.ternIntegration === true
@@ -131,7 +131,7 @@ PlasmoidItem {
         if (xhr) xhr.abort()
         root.applyWaitingView(null)
     }
-    // Usage tracking: every codexbar_fetch.py run and all usage UI. Off,
+    // Usage tracking: every sterna_fetch.py run and all usage UI. Off,
     // no fetch starts and the views show no usage; Agents keep working.
     readonly property bool usageEnabled: Plasmoid.configuration.enableUsage !== false
     onUsageEnabledChanged: {
@@ -272,7 +272,7 @@ PlasmoidItem {
         if (diff <= 0) return "soon"
         return relativeMs(diff).replace(/^in /, "")
     }
-    toolTipMainText: root.lastError ? "CodexBar AgentView — error" : "CodexBar AgentView"
+    toolTipMainText: root.lastError ? "Sterna — error" : "Sterna"
     // RichText so the body can use an HTML table to right-align the percent
     // and time-left columns. PC3.Label inside Plasma's tooltip honours this.
     toolTipTextFormat: Text.RichText
@@ -377,7 +377,7 @@ PlasmoidItem {
             var event = events[i]
             var cmd = "if ! command -v notify-send >/dev/null 2>&1; then "
                 + "printf '%s\\n' 'notify-send is unavailable; install libnotify to enable desktop notifications.' >&2; "
-                + "exit 127; fi; notify-send --app-name " + Command.shellQuote("CodexBar AgentView")
+                + "exit 127; fi; notify-send --app-name " + Command.shellQuote("Sterna")
                 + " --icon " + Command.shellQuote("dialog-information")
                 // Plasma never auto-hides critical urgency, so every alert
                 // stays normal and expires.
@@ -525,20 +525,20 @@ PlasmoidItem {
         }
     }
     readonly property string aggregatorScriptPath: Command.localPath(
-        Qt.resolvedUrl("../scripts/codexbar_agents.py"))
+        Qt.resolvedUrl("../scripts/sterna_agents.py"))
 
     // History-record launches. Keys are agentKey() JSON; values are the
     // launch start time. A launched record leaves History once the
     // aggregator sees it live; the cooldown only re-enables a launch whose
     // agent never came up.
     readonly property string focusScriptPath: Command.localPath(
-        Qt.resolvedUrl("../scripts/codexbar_focus.py"))
+        Qt.resolvedUrl("../scripts/sterna_focus.py"))
     readonly property int historyLaunchCooldownMs: 60000
     property var historyLaunches: ({})
     property string historyLaunchError: ""
     property var _launchCommands: ({})
 
-    // Hosts codexbar_focus.py --launch reopens; mirrors LAUNCH_HOSTS.
+    // Hosts sterna_focus.py --launch reopens; mirrors LAUNCH_HOSTS.
     function launchHost(host) {
         return host === "kitty" || host === "tern"
     }

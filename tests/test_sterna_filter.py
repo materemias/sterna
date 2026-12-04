@@ -14,7 +14,7 @@ QML = shutil.which("qml6") or shutil.which("qml") or "/usr/lib/qt6/bin/qml"
 @unittest.skipUnless(Path(QML).is_file(), "Install the Qt 6 qml tool first")
 class FilterTest(unittest.TestCase):
     def run_checks(self, checks):
-        with tempfile.TemporaryDirectory(prefix="codexbar-filter-") as directory:
+        with tempfile.TemporaryDirectory(prefix="sterna-filter-") as directory:
             root = Path(directory)
             shutil.copy2(ROOT / "contents/ui/Filter.js", root / "Filter.js")
             (root / "test.qml").write_text('''import QtQuick

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Which of the tools that work well with CodexBar AgentView this machine has.
+"""Which of the tools that work well with Sterna this machine has.
 
 Prints JSON for the About pages of the Tern plugin and the Plasma applet:
 

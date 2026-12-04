@@ -108,7 +108,7 @@ function usage(previous, records, now, enabled, names) {
             var detail = level === 1 ? "Projected to exhaust before reset at the current pace."
                 : Math.round(win.usedPercent) + "% of the allowance used."
             events.push({ kind: "usage", usageKey: key, cycle: cycle, level: level,
-                title: "CodexBar AgentView " + (level === 3 ? "usage critical" : "usage warning"),
+                title: "Sterna " + (level === 3 ? "usage critical" : "usage warning"),
                 // Never pass provider-supplied titles or unknown slot IDs into notification text.
                 body: label + " · " + (Usage.windowLabel(record.id, entry.slot, win)
                     || "Usage window") + ": " + detail })
@@ -151,7 +151,7 @@ function ompMode(previous, status, enabled) {
     if (mode !== old.mode) {
         state.sequence++
         state.transition = { kind: "ompMode",
-            sequence: state.sequence, title: "CodexBar AgentView omp mode changed",
+            sequence: state.sequence, title: "Sterna omp mode changed",
             body: old.mode + " → " + mode }
     } else {
         state.transition = old.transition
@@ -199,7 +199,7 @@ function agents(previous, records, enabled, now) {
         }
         if (due) {
             events.push({ kind: "agent", sessionKey: key,
-                title: "CodexBar AgentView agent waiting for input",
+                title: "Sterna agent waiting for input",
                 body: providerName(record.provider) + " is waiting for your input." })
         }
     }
@@ -227,7 +227,7 @@ function batch(events) {
     if (usage.length > 1) {
         var critical = usage.some(function(event) { return event.level === 3 })
         out.push({ kind: "usageBatch", events: usage,
-            title: "CodexBar AgentView: " + usage.length + " usage "
+            title: "Sterna: " + usage.length + " usage "
                 + (critical ? "alerts, critical among them" : "warnings"),
             body: usage.map(function(event) {
                 return (event.level === 3 ? "Critical: " : "") + event.body
@@ -237,7 +237,7 @@ function batch(events) {
     }
     if (blocked.length > 1) {
         out.push({ kind: "agentBatch", events: blocked,
-            title: "CodexBar AgentView: " + blocked.length + " agents waiting for input",
+            title: "Sterna: " + blocked.length + " agents waiting for input",
             body: blocked.map(function(event) { return event.body }).join("\n") })
     } else {
         out = out.concat(blocked)

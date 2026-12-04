@@ -1,11 +1,11 @@
-"""CodexBar AgentView's own state directory, and the file lock its helpers share.
+"""Sterna's own state directory, and the file lock its helpers share.
 
 The upstream CodexBar CLI owns ~/.codexbar/ (config.json and its caches). Our
-files live in $XDG_STATE_HOME/codexbar-agentview, or by default
-~/.local/state/codexbar-agentview (%LOCALAPPDATA%\\codexbar-agentview on
-Windows) when XDG_STATE_HOME is unset or relative. `migrate()` moves the files
-earlier versions kept in ~/.codexbar/ the first time a helper runs after the
-rename.
+files live in $XDG_STATE_HOME/sterna, or by default
+~/.local/state/sterna (%LOCALAPPDATA%\\sterna on
+Windows) when XDG_STATE_HOME is unset or relative. `migrate()` moves the
+directory Sterna used as CodexBar AgentView, and the files even earlier
+versions kept in ~/.codexbar/, the first time a helper runs after a rename.
 """
 from __future__ import annotations
 
@@ -126,6 +126,21 @@ _LEGACY_MOVED = (
 )
 _LEGACY_DELETED = ("agents.lock", "usage_cache.json.lock", "tern_fetch_claim")
 
+# The state directory's name before the Sterna rename. A copy of the helpers
+# from before it, such as a Plasma widget not yet reinstalled, still opens that
+# name, so it stays behind as a link to the new directory.
+FORMER_NAME = "codexbar-agentview"
+
+
+def _link_directory(link: Path, target: Path) -> None:
+    if WINDOWS:
+        import _winapi
+
+        # A Windows symlink needs extra rights; a junction does not.
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
 
 def state_dir() -> Path:
     """The state directory for the current environment; never touches disk."""
@@ -136,24 +151,61 @@ def state_dir() -> Path:
         root = Path(os.environ["LOCALAPPDATA"])
     else:
         root = Path.home() / ".local" / "state"
-    return root / "codexbar-agentview"
+    return root / "sterna"
 
 
 STATE_DIR = state_dir()
 
 
+# In the new directory while the pre-rename name still has to become a link to it.
+_LINK_PENDING = ".link-former-name"
+
+
+def _absorb_former(former: Path, target: Path) -> None:
+    """Moves the pre-rename directory into the new one and leaves its name as a
+    link to it. Items the new directory already has stay: an omp session started
+    first, or a pre-rename helper run after an interrupted move, made them. The
+    old copies of those keep a `.old-<time>` directory beside it.
+
+    A move that fails raises: the helper then stops before it writes a second,
+    empty store, and the next run tries again."""
+    if not target.exists():
+        (former / _LINK_PENDING).touch()
+        os.rename(former, target)
+    else:
+        (target / _LINK_PENDING).touch()
+        for item in former.iterdir():
+            if not (target / item.name).exists():
+                shutil.move(str(item), str(target / item.name))
+        if any(former.iterdir()):
+            os.rename(former, former.with_name(f"{FORMER_NAME}.old-{time.time_ns()}"))
+        else:
+            former.rmdir()
+    _link_directory(former, target)
+    (target / _LINK_PENDING).unlink()
+
+
 def migrate() -> Path:
-    """Create the state directory and move legacy files out of ~/.codexbar/.
+    """Create the state directory, move the pre-rename one into it, and move
+    legacy files out of ~/.codexbar/.
 
     Helpers start concurrently, so the whole step runs under a lock beside the
-    directory. Each item moves only while the new location lacks it: a retry
-    finishes an interrupted migration and never overwrites newer state."""
+    directory, and under the lock helpers from before the rename take too.
+    Each item moves only while the new location lacks it: a retry finishes an
+    interrupted migration and never overwrites newer state."""
     target = state_dir()
     target.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = target.parent / "codexbar-agentview.migrate.lock"
-    with open(lock_path, "a") as held:
-        make_private(held.fileno())
-        lock(held)
+    former = target.parent / FORMER_NAME
+    with open(target.parent / f"{FORMER_NAME}.migrate.lock", "a") as former_held, \
+            open(target.parent / "sterna.migrate.lock", "a") as held:
+        for handle in (former_held, held):
+            make_private(handle.fileno())
+            lock(handle)
+        if former.is_dir() and not former.is_symlink():
+            _absorb_former(former, target)
+        elif (target / _LINK_PENDING).exists() and not former.exists() and not former.is_symlink():
+            _link_directory(former, target)
+            (target / _LINK_PENDING).unlink()
         target.mkdir(mode=0o700, exist_ok=True)
         os.chmod(target, 0o700)
         legacy = Path.home() / ".codexbar"

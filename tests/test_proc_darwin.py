@@ -155,7 +155,7 @@ class DarwinProcessBoundaryTests(unittest.TestCase):
 @unittest.skipUnless(sys.platform == "darwin", "requires macOS libproc/sysctl")
 class DarwinRealProcessTests(unittest.TestCase):
     def test_real_child_introspection_preserves_rollout_ownership(self):
-        spec = importlib.util.spec_from_file_location("darwin_test_agents", SCRIPTS / "codexbar_agents.py")
+        spec = importlib.util.spec_from_file_location("darwin_test_agents", SCRIPTS / "sterna_agents.py")
         agents = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(agents)
         with tempfile.TemporaryDirectory() as directory:
@@ -164,7 +164,7 @@ class DarwinRealProcessTests(unittest.TestCase):
             rollout.parent.mkdir(parents=True)
             rollout.write_text(json.dumps({"type": "session", "id": "session-id", "cwd": str(cwd), "timestamp": int(time.time() * 1000)}) + "\n" + json.dumps({"type": "message", "message": {"role": "assistant", "content": [{"type": "text", "text": "ready"}], "stopReason": "stop"}}) + "\n")
             code = "import sys; f = open(sys.argv[1]); print('ready', flush=True); sys.stdin.readline()"
-            env = dict(os.environ, AGENTVIEW_TEST_MARKER="owned-child", TERN_PANE="12345")
+            env = dict(os.environ, STERNA_TEST_MARKER="owned-child", TERN_PANE="12345")
             before = int(time.time() * 1000)
             child = subprocess.Popen([sys.executable, "-u", "-c", code, str(rollout), "--resume", "session-id"], cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
@@ -174,7 +174,7 @@ class DarwinRealProcessTests(unittest.TestCase):
                 self.assertEqual(proc.ppid_of(child.pid), os.getpid())
                 self.assertEqual(Path(proc.cwd_of(child.pid)).resolve(), cwd)
                 self.assertEqual(proc.argv_of(child.pid)[1:], ["-u", "-c", code, str(rollout), "--resume", "session-id"])
-                self.assertEqual(proc.environ_value(child.pid, "AGENTVIEW_TEST_MARKER"), "owned-child")
+                self.assertEqual(proc.environ_value(child.pid, "STERNA_TEST_MARKER"), "owned-child")
                 self.assertEqual(proc.environ_value(child.pid, "TERN_PANE"), "12345")
                 self.assertIn(str(rollout), proc.open_paths(child.pid))
                 self.assertIn(child.pid, proc.all_pids())

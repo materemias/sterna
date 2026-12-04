@@ -26,7 +26,7 @@ do (function()
 
 	local function fetchRuns(): { any }
 		local out = {}
-		for _, r in fake.runsOf("codexbar_fetch.py") do
+		for _, r in fake.runsOf("sterna_fetch.py") do
 			if not fake.has(r.argv, "--cache-only") then
 				table.insert(out, r)
 			end
@@ -54,7 +54,7 @@ do (function()
 
 	local function eventRuns(kind: string): { any }
 		local out = {}
-		for _, r in fake.runsOf("codexbar_waiting.py") do
+		for _, r in fake.runsOf("sterna_waiting.py") do
 			if fake.has(r.argv, "event") and fake.has(r.argv, kind) then
 				table.insert(out, r)
 			end
@@ -125,7 +125,7 @@ do (function()
 		local b = fakeBlock()
 		waitingOpen(b, { pane = 4, daemon = "d2", session_id = "s", live = true })
 		assert(fake.kv.waitingRequest == nil, "requested " .. tern.json.encode(fake.kv.waitingRequest))
-		assert(#fake.runsOf("codexbar_focus.py") == 1, "a foreign live session is focused where it runs")
+		assert(#fake.runsOf("sterna_focus.py") == 1, "a foreign live session is focused where it runs")
 		waitingOpen(b, { pane = 4, daemon = "d2" })
 		assert(fake.kv.waitingRequest == nil, "requested a foreign pane row")
 		assert(#b.cx.toasts == 1, "a foreign pane row says why nothing opens")
@@ -241,7 +241,7 @@ do (function()
 		assert(i and argv[i + 1] == "kilo,zai" and fake.has(argv, "--min-interval"), table.concat(argv, " "))
 		fake.answer(runs[2], { stdout = fake.json({ providers = {}, detected = { { id = "zai", name = "z.ai" }, { id = "kilo", name = "Kilo" } } }) })
 		readUsageCache()
-		local reads = fake.runsOf("codexbar_fetch.py")
+		local reads = fake.runsOf("sterna_fetch.py")
 		local read = reads[#reads]
 		assert(fake.has(read.argv, "--cache-only"), "the cache read still runs, so detection keeps updating")
 		fake.answer(read, { stdout = fake.json({ providers = {}, detected = {
@@ -272,7 +272,7 @@ do (function()
 		fresh("d1")
 		fake.kv.settings = { disabledProviders = {} }
 		readUsageCache()
-		local read = fake.runsOf("codexbar_fetch.py")[1]
+		local read = fake.runsOf("sterna_fetch.py")[1]
 		fetchUsage()
 		local fetch = fetchRuns()[1]
 		assert(fake.answer(fetch, { stdout = fake.json({ providers = {}, detected = {
@@ -313,11 +313,11 @@ do (function()
 	check("scanAgents: no history limit, and a minute's wait after a failure", function()
 		fresh("d1")
 		scanAgents()
-		local runs = fake.runsOf("codexbar_agents.py")
+		local runs = fake.runsOf("sterna_agents.py")
 		assert(#runs == 1 and not fake.has(runs[1].argv, "--history-limit"), "argv " .. table.concat(runs[1].argv, " "))
 		assert(fake.answer(runs[1], { status = 1, stderr = "boom" }) == nil)
 		scanAgents()
-		assert(#fake.runsOf("codexbar_agents.py") == 1, "rescanned right after a failure")
+		assert(#fake.runsOf("sterna_agents.py") == 1, "rescanned right after a failure")
 	end)
 
 	check("waitingTick: the next tick is due even when applying the answer fails", function()
@@ -325,7 +325,7 @@ do (function()
 		store.waitingAt, store.waitingAtMono, store.waitingSig = 0, 0, ""
 		fake.failKv.waitingView = true
 		waitingTick()
-		local runs = fake.runsOf("codexbar_waiting.py")
+		local runs = fake.runsOf("sterna_waiting.py")
 		assert(#runs == 1, "ticks " .. #runs)
 		local err = fake.answer(runs[1], { stdout = fake.json({ view = view({}), actions = {}, next_tick_s = 45 }) })
 		assert(err == nil, "the callback raised: " .. tostring(err))
@@ -337,7 +337,7 @@ do (function()
 		fresh("d1")
 		store.waitingAt, store.waitingAtMono, store.waitingSig, store.waitingActionsSig = 0, 0, "", nil
 		waitingTick()
-		local runs = fake.runsOf("codexbar_waiting.py")
+		local runs = fake.runsOf("sterna_waiting.py")
 		local answer = {
 			view = view({}), skipped = "another Tern daemon ticks this state", next_tick_s = 300,
 			actions = { { id = "a1", type = "park", pane = 4 } },
@@ -360,7 +360,7 @@ do (function()
 			} })
 			tick()
 			local runs = 0
-			for _, r in fake.runsOf("codexbar_waiting.py") do
+			for _, r in fake.runsOf("sterna_waiting.py") do
 				runs += if fake.has(r.argv, "tick") then 1 else 0
 			end
 			return runs
@@ -385,7 +385,7 @@ do (function()
 		store.companionsLoading = false
 		local s = prefs.new(fakeBlock().cx, "about")
 		prefs.new(fakeBlock().cx, "about")
-		local runs = fake.runsOf("codexbar_companions.py")
+		local runs = fake.runsOf("sterna_companions.py")
 		assert(#runs == 1, "a second open while one runs starts no other: " .. #runs)
 		local answer = { companions = {
 			{ id = "tern-awui", name = "tern-awui", url = "https://example.com/awui#install", benefit = "On the phone.",
@@ -402,7 +402,7 @@ do (function()
 		assert(awui.hint == "Installed. On the phone." and awui.control.label == "Open GitHub", tern.json.encode(awui))
 		assert(compact.hint == "Not found. Folds tools." and compact.control.label == "Install steps", tern.json.encode(compact))
 		prefs.event(s, { ev = "action", act = "page", value = "about" })
-		runs = fake.runsOf("codexbar_companions.py")
+		runs = fake.runsOf("sterna_companions.py")
 		assert(#runs == 2, "switching to About reads the status again")
 		answer.companions[2].installed, answer.companions[2].status = true, "Installed"
 		assert(fake.answer(runs[2], { stdout = fake.json(answer) }) == nil)
@@ -416,7 +416,7 @@ do (function()
 	check("prefs: the update check fills About › Version and Update runs the helper, then reloads", function()
 		fresh("d1")
 		store.update, store.updateError, store.updateLoading, store.updateApplying, store.version = nil, nil, false, false, nil
-		fake.files["/plugin/tern/plugin.toml"] = 'id = "codexbar-agentview"\nversion = "1.0.0"\n'
+		fake.files["/plugin/tern/plugin.toml"] = 'id = "sterna"\nversion = "1.0.0"\n'
 		local cx = fakeBlock().cx
 		local copied = {}
 		function cx.copy(_self, text: string)
@@ -429,13 +429,13 @@ do (function()
 		end
 		assert(prefs.newerRelease() == nil, "nothing known yet")
 		local rows = versionRows()
-		assert(#rows == 1 and rows[1].label == "CodexBar AgentView 1.0.0" and rows[1].control == nil, tern.json.encode(rows))
+		assert(#rows == 1 and rows[1].label == "Sterna 1.0.0" and rows[1].control == nil, tern.json.encode(rows))
 		prefs.checkUpdate()
 		prefs.checkUpdate()
-		local runs = fake.runsOf("codexbar_update.py")
+		local runs = fake.runsOf("sterna_update.py")
 		assert(#runs == 1 and fake.has(runs[1].argv, "check"), "one check at a time")
 		local answer = {
-			current = "1.0.0", latest = "1.1.0", newer = true, url = "https://github.com/materemias/codexbar-agentview/releases/tag/v1.1.0",
+			current = "1.0.0", latest = "1.1.0", newer = true, url = "https://github.com/materemias/sterna/releases/tag/v1.1.0",
 			update = { possible = false, reason = "Branch master has commits v1.1.0 doesn't.", command = "git -C /x merge v1.1.0" },
 		}
 		assert(fake.answer(runs[1], { stdout = fake.json(answer) }) == nil)
@@ -446,7 +446,7 @@ do (function()
 		assert(rows[3].control.label == "Open GitHub", tern.json.encode(rows[3]))
 		-- Refused: activation copies the command and runs nothing.
 		prefs.event(s, { ev = "action", act = "open_github", value = "update.apply" })
-		assert(copied[1] == "git -C /x merge v1.1.0" and #fake.runsOf("codexbar_update.py") == 1, tern.json.encode(copied))
+		assert(copied[1] == "git -C /x merge v1.1.0" and #fake.runsOf("sterna_update.py") == 1, tern.json.encode(copied))
 		-- Possible: `update --apply`, a toast, then a reload unless Tern's own came first.
 		store.update.update = { possible = true, command = "git -C /x merge --ff-only v1.1.0" }
 		prefs.updateRows()
@@ -454,7 +454,7 @@ do (function()
 		assert(prefs.updateFocus() == "update.apply", "the footer opens on Update")
 		prefs.event(s, { ev = "action", act = "open_github", value = "update.apply" })
 		prefs.event(s, { ev = "action", act = "open_github", value = "update.apply" })
-		runs = fake.runsOf("codexbar_update.py")
+		runs = fake.runsOf("sterna_update.py")
 		assert(#runs == 2 and fake.has(runs[2].argv, "--apply"), "one apply at a time")
 		local timers = {}
 		local timer = tern.timer
@@ -468,12 +468,12 @@ do (function()
 		assert(toast[1] == "success" and toast[2] == "Updated to 1.1.0", tern.json.encode(cx.toasts))
 		local function reloads(): number
 			local n = 0
-			for _, r in fake.runsOf("codexbar_update.py") do
+			for _, r in fake.runsOf("sterna_update.py") do
 				n += if fake.has(r.argv, "reload") then 1 else 0
 			end
 			return n
 		end
-		runs = fake.runsOf("codexbar_update.py")
+		runs = fake.runsOf("sterna_update.py")
 		assert(#runs == 3 and fake.has(runs[3].argv, "check"), "the rows check the updated checkout")
 		assert(#timers == 1 and reloads() == 0, "the reload waits for Tern's own")
 		timers[1].fn()
@@ -491,7 +491,7 @@ do (function()
 		assert(prefs.newerRelease() == nil and versionRows()[1].hint == "The update check is off: General › Updates.", tern.json.encode(versionRows()))
 		store.updateLoading = false
 		prefs.checkUpdate()
-		assert(#fake.runsOf("codexbar_update.py") == 4, "off runs no check")
+		assert(#fake.runsOf("sterna_update.py") == 4, "off runs no check")
 		store.writeSetting("updateCheck", nil)
 	end)
 

@@ -6,7 +6,7 @@
     <kcfgfile name=""/>
     <group name="General">
         <entry name="enableUsage" type="Bool">
-            <label>Track provider usage: run the codexbar fetch helper and show usage in the popup, panel and tooltip</label>
+            <label>Track provider usage: run the usage fetch helper and show usage in the popup, panel and tooltip</label>
             <default>true</default>
         </entry>
         <entry name="ompUsage" type="Bool">

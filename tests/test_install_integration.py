@@ -38,7 +38,7 @@ class IntegrationPlatformTests(unittest.TestCase):
         commands = mock.patch.object(self.installer.subprocess, "run")
         self.commands = commands.start()
         self.addCleanup(commands.stop)
-        self.omp_link = self.home / ".omp/agent/extensions/codexbar-waitingfor.ts"
+        self.omp_link = self.home / ".omp/agent/extensions/sterna-waitingfor.ts"
 
     def load_installer(self):
         spec = importlib.util.spec_from_file_location("isolated_install_integration", SCRIPT_PATH)
@@ -95,14 +95,15 @@ class IntegrationPlatformTests(unittest.TestCase):
             self.installer.PLASMA_ENV_FILE,
             self.installer.SYSTEMD_ENV_FILE,
             self.installer.DESKTOP_FILE,
-            self.installer.LEGACY_DESKTOP_FILE,
+            *self.installer.LEGACY_DESKTOP_FILES,
             *self.installer.LEGACY_ENV_FILES,
         ):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("existing artifact\n")
         self.installer.MIMEAPPS_FILE.write_text(
             "[Default Applications]\nx-scheme-handler/codexbar=legacy.desktop;\n"
-            "x-scheme-handler/codexbar-agentview=current.desktop;\n"
+            "x-scheme-handler/codexbar-agentview=codexbar-agentview-focus.desktop;\n"
+            "x-scheme-handler/sterna=current.desktop;\n"
         )
 
     def test_unsupported_actions_leave_home_and_services_untouched(self) -> None:
@@ -161,15 +162,17 @@ class IntegrationPlatformTests(unittest.TestCase):
             self.assertIn("focus url handler:           yes", self.installer.status_all())
             desktop = self.installer.DESKTOP_FILE.read_text()
             self.assertIn(f'Exec="{self.installer.FOCUS_SCRIPT_PATH}" %u', desktop)
-            self.assertIn("x-scheme-handler/codexbar-agentview", desktop)
-            self.assertIn("x-scheme-handler/codexbar-agentview=codexbar-agentview-focus.desktop;",
+            self.assertIn("x-scheme-handler/sterna", desktop)
+            self.assertIn("x-scheme-handler/sterna=sterna-focus.desktop;",
                           self.installer.MIMEAPPS_FILE.read_text())
-            self.assertFalse(self.installer.LEGACY_DESKTOP_FILE.exists())
+            for legacy in (*self.installer.LEGACY_DESKTOP_FILES, *self.installer.LEGACY_ENV_FILES):
+                self.assertFalse(legacy.exists(), legacy)
+            self.assertNotIn("x-scheme-handler/codexbar", self.installer.MIMEAPPS_FILE.read_text())
             self.assertEqual(self.installer.main(["--uninstall"]), 0)
         self.assertFalse(self.installer.PLASMA_ENV_FILE.exists())
         self.assertFalse(self.installer.SYSTEMD_ENV_FILE.exists())
         self.assertFalse(self.installer.DESKTOP_FILE.exists())
-        self.assertNotIn("x-scheme-handler/codexbar-agentview=",
+        self.assertNotIn("x-scheme-handler/sterna=",
                          self.installer.MIMEAPPS_FILE.read_text())
         commands = [call.args[0] for call in self.commands.call_args_list]
         self.assertIn(["systemctl", "--user", "set-environment", "QML_XHR_ALLOW_FILE_READ=1"], commands)
@@ -200,6 +203,27 @@ class IntegrationPlatformTests(unittest.TestCase):
         self.assertFalse(self.installer.PLASMA_ENV_FILE.exists())
         self.commands.assert_not_called()
 
+    def test_omp_extension_replaces_its_pre_rename_entry(self) -> None:
+        former = self.omp_link.parent / "codexbar-waitingfor.ts"
+        former.parent.mkdir(parents=True)
+        for make in (
+            lambda: former.symlink_to(self.installer.OMP_EXTENSION_SOURCE),
+            lambda: former.write_text(self.installer._omp_loader(self.installer.OMP_EXTENSION_SOURCE).replace(
+                self.installer.OMP_LOADER_MARKER, self.installer.FORMER_OMP_LOADER_MARKER), encoding="utf-8"),
+        ):
+            with self.subTest(make):
+                make()
+                self.assertEqual(self.run_main("--omp-extension")[0], 0)
+                # omp would load the extension twice under both names.
+                self.assertEqual(list(self.omp_link.parent.iterdir()), [self.omp_link])
+
+    def test_omp_extension_leaves_a_foreign_file_under_the_pre_rename_name(self) -> None:
+        former = self.omp_link.parent / "codexbar-waitingfor.ts"
+        former.parent.mkdir(parents=True)
+        former.write_text("export default () => {};\n")
+        self.assertEqual(self.run_main("--omp-extension")[0], 0)
+        self.assertTrue(former.is_file())
+
     def test_omp_extension_follows_the_agent_dir_omp_reads(self) -> None:
         # omp's own variable wins over the one this installer reads.
         ours, elsewhere, omps = self.home / "ours", self.home / "elsewhere", self.home / "omps"
@@ -209,8 +233,8 @@ class IntegrationPlatformTests(unittest.TestCase):
         ):
             with self.subTest(environment), mock.patch.dict(os.environ, environment):
                 self.assertEqual(self.run_main("--omp-extension")[0], 0)
-                self.assert_ours(used / "extensions/codexbar-waitingfor.ts")
-                self.assertFalse((unused / "extensions/codexbar-waitingfor.ts").exists())
+                self.assert_ours(used / "extensions/sterna-waitingfor.ts")
+                self.assertFalse((unused / "extensions/sterna-waitingfor.ts").exists())
 
     def test_omp_extension_replaces_a_moved_checkouts_dangling_link(self) -> None:
         self.omp_link.parent.mkdir(parents=True)
@@ -371,7 +395,7 @@ class MimeappsReplacementTests(unittest.TestCase):
     def test_failed_replace_preserves_bytes_and_removes_temporary(self) -> None:
         config = self.installer.MIMEAPPS_FILE
         config.parent.mkdir(exist_ok=True)
-        original = b"[Default Applications]\nx-scheme-handler/codexbar-agentview=old.desktop;\n"
+        original = b"[Default Applications]\nx-scheme-handler/sterna=old.desktop;\n"
         for operation in ("set", "drop"):
             with self.subTest(operation=operation):
                 config.write_bytes(original)
@@ -448,7 +472,7 @@ def _update_mimeapps_in_child(test: unittest.TestCase, original: bytes, operatio
 @unittest.skipIf(sys.platform == "win32", LINUX_DESKTOP)
 class MimeappsEncodingTests(unittest.TestCase):
     def test_updates_preserve_utf8_associations_under_ascii_locale(self) -> None:
-        scheme = b"x-scheme-handler/codexbar-agentview="
+        scheme = b"x-scheme-handler/sterna="
         original = (
             b"[Default Applications]\n"
             + "text/plain=éditeur.desktop;日本語.desktop;\n".encode("utf-8")
@@ -477,7 +501,7 @@ class MimeappsAtomicWriteTests(unittest.TestCase):
             b"# Keep unrelated user associations intact.\n"
             b"[Default Applications]\n"
             b"text/plain=editor.desktop;other-editor.desktop;\n"
-            b"x-scheme-handler/codexbar-agentview=old.desktop;\n"
+            b"x-scheme-handler/sterna=old.desktop;\n"
             b"x-scheme-handler/https=browser.desktop;\n"
             b"\n[Added Associations]\n"
             b"application/pdf=reader.desktop;browser.desktop;\n"
@@ -497,12 +521,12 @@ class MimeappsAtomicWriteTests(unittest.TestCase):
 class PackagedIntegrationTests(unittest.TestCase):
     def test_staged_package_installs_a_self_contained_omp_extension(self) -> None:
         package = Path(os.environ.get(
-            "CODEXBAR_TEST_PACKAGE_DIR", str(SCRIPT_PATH.parents[2] / "build/package"),
+            "STERNA_TEST_PACKAGE_DIR", str(SCRIPT_PATH.parents[2] / "build/package"),
         )).resolve()
         if not (package / "contents/scripts/install_integration.py").is_file():
             self.skipTest(
                 "requires the staged CMake package; build package or set "
-                "CODEXBAR_TEST_PACKAGE_DIR to its directory"
+                "STERNA_TEST_PACKAGE_DIR to its directory"
             )
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
@@ -519,14 +543,14 @@ class PackagedIntegrationTests(unittest.TestCase):
                 result.returncode, 0,
                 f"the shipped installer must link the omp extension: {result.stdout}{result.stderr}",
             )
-            link = home / ".omp/agent/extensions/codexbar-waitingfor.ts"
+            link = home / ".omp/agent/extensions/sterna-waitingfor.ts"
             self.assertTrue(link.is_symlink(), "the packaged installer did not install its extension")
             extension = link.resolve(strict=True)
             self.assertTrue(extension.is_relative_to(installed),
                             "the extension must not depend on the source checkout")
             self.assertTrue(extension.is_file())
             scripts = extension.parent.parent / "contents/scripts"
-            cli = scripts / "codexbar_waiting.py"
+            cli = scripts / "sterna_waiting.py"
             menu = scripts / "waiting_menu.json"
             self.assertTrue(cli.is_file(), "the linked extension's CLI must be shipped")
             self.assertTrue(menu.is_file(), "the linked extension's menu must be shipped")

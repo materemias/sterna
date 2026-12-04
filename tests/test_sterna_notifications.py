@@ -14,7 +14,7 @@ QML = shutil.which("qml6") or shutil.which("qml") or "/usr/lib/qt6/bin/qml"
 @unittest.skipUnless(Path(QML).is_file(), "Install the Qt 6 qml tool first")
 class NotificationPolicyTest(unittest.TestCase):
     def policy(self, scenario):
-        with tempfile.TemporaryDirectory(prefix="codexbar-notifications-") as directory:
+        with tempfile.TemporaryDirectory(prefix="sterna-notifications-") as directory:
             root = Path(directory)
             for name in ("Notifications.js", "Usage.js"):
                 shutil.copy2(ROOT / "contents/ui" / name, root / name)
@@ -445,7 +445,7 @@ Item {
             var batched = Notifications.batch(result.events)
             check(batched.length === 1 && batched[0].kind === "agentBatch"
                 && batched[0].events.length === 2, "blocked agents share one notification")
-            check(batched[0].title === "CodexBar AgentView: 2 agents waiting for input"
+            check(batched[0].title === "Sterna: 2 agents waiting for input"
                 && batched[0].body === "Codex is waiting for your input.\\nClaude is waiting for your input.",
                 "batch text: " + batched[0].title + " / " + batched[0].body)
             check(Notifications.batch([result.events[0]])[0] === result.events[0],

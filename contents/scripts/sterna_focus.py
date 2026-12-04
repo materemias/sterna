@@ -3,7 +3,7 @@
 relaunch a history record in a new kitty window or Tern tab.
 
 Invoked as a URL handler via Qt.openUrlExternally() from the plasmoid:
-  codexbar-agentview://focus/<sessionId>
+  sterna://focus/<sessionId>
 
 It looks up the matching record in the state directory's agents.json
 aggregate, walks the agent's process ancestry, and tries (in order):
@@ -14,26 +14,26 @@ aggregate, walks the agent's process ancestry, and tries (in order):
 The KWin step works for any window kwin manages — VS Code, plain kitty,
 Konsole, Yakuake, Wezterm, etc.
 
-  codexbar_focus.py --launch <provider> <sessionId>
+  sterna_focus.py --launch <provider> <sessionId>
 
 starts the saved resume command of a history record. A kitty record gets a
 new window: Linux uses a systemd scope and its saved virtual desktop; macOS
 opens directly on the current desktop. A Tern record gets a new tab in
 the running Tern window, whose session daemon owns the process.
 
-  codexbar_focus.py --teleport <provider> <sessionId>
+  sterna_focus.py --teleport <provider> <sessionId>
 
 moves an idle live kitty session into a new Tern tab: it hangs up the agent
 as closing its window would, closes that kitty window, and resumes the
 session in Tern.
 
-  codexbar_focus.py --reserve <provider> <sessionId> [<cwd>]
+  sterna_focus.py --reserve <provider> <sessionId> [<cwd>]
 
 takes the session's startup ownership for a caller that starts the writer
 itself in <cwd>, as the Tern plugin does when it reopens a session for a wait.
 On success it prints the reservation's token on stdout.
 
-  codexbar_focus.py --release <provider> <sessionId> <token>
+  sterna_focus.py --release <provider> <sessionId> <token>
 
 gives that ownership back when the caller never started the writer. Only the
 reservation the token names goes, while it holds: one that expired, or that
@@ -63,7 +63,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote, unquote
 
-import codexbar_agents as agents
+import sterna_agents as agents
 import state_paths
 
 AGGREGATE_PATH = state_paths.STATE_DIR / "agents.json"
@@ -284,7 +284,7 @@ def _kwin_activate(candidate_pids: list[int], record: dict | None = None) -> boo
     False when no window matched."""
     if not candidate_pids:
         return False
-    name = f"codexbar-focus-{os.getpid()}"
+    name = f"sterna-focus-{os.getpid()}"
     script = (KWIN_SCRIPT_TEMPLATE
               .replace("%PIDS%", ",".join(str(p) for p in candidate_pids))
               .replace("%HINT%", _caption_hint(record or {}))
@@ -349,7 +349,7 @@ def _set_current_desktop(number: int) -> None:
 
 
 def _kwin_place(pid: int, desktop: str) -> bool:
-    name = f"codexbar-restore-{pid}"
+    name = f"sterna-restore-{pid}"
     script = (KWIN_PLACE_TEMPLATE
               .replace("%PID%", str(pid))
               .replace("%DESKTOP%", desktop)
@@ -593,7 +593,7 @@ def _session_operation(
                     and isinstance(deadline, (int, float)) and not isinstance(deadline, bool)
                     and now < deadline <= now + SESSION_START_RESERVATION_SECONDS
                 ):
-                    sys.stderr.write("codexbar_focus: session is already starting\n")
+                    sys.stderr.write("sterna_focus: session is already starting\n")
                     return 5
                 if refused := _refusal(provider, cwd, status):
                     return refused
@@ -647,7 +647,7 @@ def release(provider: str, session_id: str, token: str) -> int:
     try:
         deadline = float(token)
     except ValueError:
-        sys.stderr.write(f"codexbar_focus: not a reservation token: {token}\n")
+        sys.stderr.write(f"sterna_focus: not a reservation token: {token}\n")
         return 1
     reservation = _reservation_path(provider, session_id)
     if not reservation.exists():
@@ -683,11 +683,11 @@ def _refusal(provider: str, cwd: str, status: str) -> int:
     running process may be writing it, which nothing here can confirm and a
     caller should not count as running. 0 for an absent writer."""
     if status == "running":
-        sys.stderr.write("codexbar_focus: session is already running\n")
+        sys.stderr.write("sterna_focus: session is already running\n")
         return 5
     if status == "uncertain":
         folder = f" in {cwd}" if cwd else ""
-        sys.stderr.write(f"codexbar_focus: a running {provider}{folder} may be writing this session\n")
+        sys.stderr.write(f"sterna_focus: a running {provider}{folder} may be writing this session\n")
         return 11
     return 0
 
@@ -710,7 +710,7 @@ def _launch(provider: str, session_id: str, payload: dict, cwd: str) -> int:
         (r for r in payload["history"] if agents._record_key(r) == key), None
     )
     if record is None:
-        sys.stderr.write("codexbar_focus: no history record for session\n")
+        sys.stderr.write("sterna_focus: no history record for session\n")
         return 2
     # The folder its resume command was saved for.
     cwd = record.get("cwd") if isinstance(record.get("cwd"), str) else ""
@@ -718,23 +718,23 @@ def _launch(provider: str, session_id: str, payload: dict, cwd: str) -> int:
     if not command or command != agents._resume_command(
         provider, session_id, cwd, True, record.get("codexHome")
     ):
-        sys.stderr.write("codexbar_focus: no verified resume command\n")
+        sys.stderr.write("sterna_focus: no verified resume command\n")
         return 6
     host = record.get("host")
     if host not in agents.LAUNCH_HOSTS:
-        sys.stderr.write("codexbar_focus: only kitty and Tern history records launch\n")
+        sys.stderr.write("sterna_focus: only kitty and Tern history records launch\n")
         return 7
     shell = _user_shell()
     if host == "tern":
         return _launch_tern(cwd, shell, command)
     if state_paths.WINDOWS:
-        sys.stderr.write("codexbar_focus: kitty is not available on Windows\n")
+        sys.stderr.write("sterna_focus: kitty is not available on Windows\n")
         return 8
     # An interactive shell loads the user's PATH; the trailing shell keeps
     # the window open after the agent exits, like the original terminal.
     executable = _kitty_bin()
     if not executable:
-        sys.stderr.write("codexbar_focus: Kitty is not installed\n")
+        sys.stderr.write("sterna_focus: Kitty is not installed\n")
         return 8
     argv = [
         executable, "--directory", cwd or str(Path.home()), "--",
@@ -747,7 +747,7 @@ def _launch(provider: str, session_id: str, payload: dict, cwd: str) -> int:
         desktop = ""
     elif desktop != "all" and int(desktop) > _desktop_count():
         sys.stderr.write(
-            f"codexbar_focus: desktop {desktop} no longer exists; "
+            f"sterna_focus: desktop {desktop} no longer exists; "
             "opened on the current desktop\n"
         )
         desktop = ""
@@ -761,16 +761,16 @@ def _launch(provider: str, session_id: str, payload: dict, cwd: str) -> int:
             stderr=subprocess.DEVNULL, start_new_session=True,
         )
     except OSError as exc:
-        sys.stderr.write(f"codexbar_focus: launch failed: {exc}\n")
+        sys.stderr.write(f"sterna_focus: launch failed: {exc}\n")
         return 8
     # A missing kitty or a bad scope fails at once; a running window stays.
     for _ in range(5):
         time.sleep(0.1)
         if proc.poll() not in (None, 0):
-            sys.stderr.write(f"codexbar_focus: launch failed: exit status {proc.returncode}\n")
+            sys.stderr.write(f"sterna_focus: launch failed: exit status {proc.returncode}\n")
             return 8
     if desktop and not _kwin_place(proc.pid, desktop):
-        sys.stderr.write("codexbar_focus: launched, but could not move window\n")
+        sys.stderr.write("sterna_focus: launched, but could not move window\n")
     return 0
 
 
@@ -845,26 +845,26 @@ def teleport(provider: str, session_id: str) -> int:
     The agent must exit first: a session file has one live writer, so Tern
     starts only after the kitty process is gone."""
     if state_paths.WINDOWS:
-        sys.stderr.write("codexbar_focus: only kitty sessions teleport, and Windows has no kitty\n")
+        sys.stderr.write("sterna_focus: only kitty sessions teleport, and Windows has no kitty\n")
         return 7
     return _session_operation(provider, session_id, "teleport", _teleport)
 
 
 def _teleport(provider: str, session_id: str, payload: dict, _cwd: str) -> int:
     if not agents.tern_bin():
-        sys.stderr.write("codexbar_focus: Tern is not installed\n")
+        sys.stderr.write("sterna_focus: Tern is not installed\n")
         return 7
     key = (provider, session_id)
     record = next(
         (r for r in payload["agents"] if agents._record_key(r) == key), None
     )
     if record is None:
-        sys.stderr.write("codexbar_focus: session is not running\n")
+        sys.stderr.write("sterna_focus: session is not running\n")
         return 2
     pid = record.get("pid")
     info_fn = agents._INFO_FN.get(provider)
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1 or info_fn is None:
-        sys.stderr.write("codexbar_focus: session has no process\n")
+        sys.stderr.write("sterna_focus: session has no process\n")
         return 3
     # Re-read the process, so a stale snapshot never signals a reused pid.
     try:
@@ -876,24 +876,24 @@ def _teleport(provider: str, session_id: str, payload: dict, _cwd: str) -> int:
         agents._session_id(info.get("sessionId")) != session_id
         or info.get("identityExact") is not True
     ):
-        sys.stderr.write("codexbar_focus: process no longer runs this session\n")
+        sys.stderr.write("sterna_focus: process no longer runs this session\n")
         return 3
     if agents._parent_walk_for_host(pid)[0] != "kitty":
-        sys.stderr.write("codexbar_focus: only kitty sessions teleport\n")
+        sys.stderr.write("sterna_focus: only kitty sessions teleport\n")
         return 7
     if (info.get("state") or "working") != "idle":
-        sys.stderr.write("codexbar_focus: session is busy; teleport it once idle\n")
+        sys.stderr.write("sterna_focus: session is busy; teleport it once idle\n")
         return 9
     cwd = agents._text(info.get("cwd")) or agents._cwd_of(pid)
     command = agents._resume_command(
         provider, session_id, cwd, True, info.get("codexHome")
     )
     if not command:
-        sys.stderr.write("codexbar_focus: no verified resume command\n")
+        sys.stderr.write("sterna_focus: no verified resume command\n")
         return 6
     # Start Tern before ending the agent, so a failure leaves it running.
     if not _tern_ready() and not _start_tern():
-        sys.stderr.write("codexbar_focus: teleport failed: Tern did not start\n")
+        sys.stderr.write("sterna_focus: teleport failed: Tern did not start\n")
         return 8
     parent = agents._ppid_of(pid)
     window_shell = parent if (
@@ -904,11 +904,11 @@ def _teleport(provider: str, session_id: str, payload: dict, _cwd: str) -> int:
     if not _wait_exit(pid, TELEPORT_HUP_WAIT):
         _signal(pid, signal.SIGTERM)
         if not _wait_exit(pid, TELEPORT_TERM_WAIT):
-            sys.stderr.write("codexbar_focus: teleport failed: the agent did not exit\n")
+            sys.stderr.write("sterna_focus: teleport failed: the agent did not exit\n")
             return 10
     launched = _launch_tern(cwd, _user_shell(), command)
     if launched != 0:
-        sys.stderr.write(f"codexbar_focus: resume it by hand: {command}\n")
+        sys.stderr.write(f"sterna_focus: resume it by hand: {command}\n")
         return launched
     # Close the kitty window only once Tern holds the session.
     if window_shell:
@@ -965,18 +965,18 @@ def _launch_tern(cwd: str, shell: str, command: str) -> int:
     raise that window. Tern's session daemon starts the program, so it
     outlives plasmashell without a scope."""
     if not _tern_ready() and not _start_tern():
-        sys.stderr.write("codexbar_focus: launch failed: Tern did not start\n")
+        sys.stderr.write("sterna_focus: launch failed: Tern did not start\n")
         return 8
     proc = _tern([
         "new", "tab", "--json", "--cwd", cwd or str(Path.home()), "--",
         *_resume_shell_argv(shell, command),
     ])
     if proc is None:
-        sys.stderr.write("codexbar_focus: launch failed: Tern did not acknowledge tab creation\n")
+        sys.stderr.write("sterna_focus: launch failed: Tern did not acknowledge tab creation\n")
         raise _DispatchAckUnknown
     if proc.returncode != 0:
         detail = proc.stderr.strip() or "tern is not available"
-        sys.stderr.write(f"codexbar_focus: launch failed: {detail}\n")
+        sys.stderr.write(f"sterna_focus: launch failed: {detail}\n")
         return 8
     # A tab created from the command line stays in the background.
     try:
@@ -988,7 +988,7 @@ def _launch_tern(cwd: str, shell: str, command: str) -> int:
     if USE_KWIN:
         windows = agents.tern_window_pids()
         if not windows or not _kwin_activate(windows):
-            sys.stderr.write("codexbar_focus: launched, but could not raise Tern\n")
+            sys.stderr.write("sterna_focus: launched, but could not raise Tern\n")
     return 0
 
 
@@ -1022,7 +1022,7 @@ def launch_all(keys: set[tuple[str, str]]) -> int:
             launched.append([provider, session_id])
     sys.stdout.write(json.dumps(launched) + "\n")
     if not launched:
-        sys.stderr.write("codexbar_focus: nothing to restore\n")
+        sys.stderr.write("sterna_focus: nothing to restore\n")
         return 2
     return 0
 
@@ -1071,13 +1071,13 @@ def _t3_open(session_id: str) -> bool:
 def focus(session_id: str) -> int:
     record = _find_sentinel(session_id)
     if not record:
-        sys.stderr.write(f"codexbar_focus: no sentinel for session {session_id}\n")
+        sys.stderr.write(f"sterna_focus: no sentinel for session {session_id}\n")
         return 2
 
     pid = int(record.get("pid") or 0)
     candidates = _ancestor_pids(pid)
     if not candidates:
-        sys.stderr.write("codexbar_focus: no ancestry — claude pid already gone\n")
+        sys.stderr.write("sterna_focus: no ancestry — claude pid already gone\n")
         return 3
 
     host = record.get("host")
@@ -1103,7 +1103,7 @@ def focus(session_id: str) -> int:
 
     reason = "" if USE_KWIN else " (KWin is unavailable)"
     sys.stderr.write(
-        f"codexbar_focus: couldn't focus pids={candidates} host={host}{reason}\n"
+        f"sterna_focus: couldn't focus pids={candidates} host={host}{reason}\n"
     )
     return 4
 
@@ -1130,7 +1130,7 @@ def main(argv: list[str]) -> int:
             return 1
         return launch_all(agents._parse_session_keys(argv[1]))
     arg = argv[0]
-    prefix = "codexbar-agentview://focus/"
+    prefix = "sterna://focus/"
     if arg.startswith(prefix):
         session_id = arg[len(prefix):]
     else:
@@ -1146,5 +1146,5 @@ if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1:]))
     except Exception as exc:
-        sys.stderr.write(f"codexbar_focus: {exc}\n")
+        sys.stderr.write(f"sterna_focus: {exc}\n")
         sys.exit(99)

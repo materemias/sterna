@@ -1,5 +1,5 @@
 """macOS process introspection through libproc and sysctl, mirroring the
-/proc reads codexbar_agents.py makes on Linux. Struct offsets follow
+/proc reads sterna_agents.py makes on Linux. Struct offsets follow
 <sys/proc_info.h>; every read returns an empty value when the process is
 gone or belongs to another user."""
 

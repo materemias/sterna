@@ -130,7 +130,7 @@ do
 		getenv = function(name: string): string?
 			return ({ HOME = "/home/test", XDG_STATE_HOME = "/state", PATH = "/usr/bin", SHELL = "/bin/sh" })[name]
 		end,
-		plugin = { dir = "/plugin/tern", data = "/plugin-data/codexbar-agentview", id = "codexbar-agentview" },
+		plugin = { dir = "/plugin/tern", data = "/plugin-data/sterna", id = "sterna" },
 		fs = {
 			read = function(path: string): string
 				local text = fake.files[path]

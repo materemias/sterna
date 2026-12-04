@@ -22,10 +22,10 @@ SCRIPT_PATH = (
     Path(__file__).resolve().parents[1]
     / "contents"
     / "scripts"
-    / "codexbar_agents.py"
+    / "sterna_agents.py"
 )
 sys.path.insert(0, str(SCRIPT_PATH.parent))
-SPEC = importlib.util.spec_from_file_location("codexbar_agents", SCRIPT_PATH)
+SPEC = importlib.util.spec_from_file_location("sterna_agents", SCRIPT_PATH)
 assert SPEC is not None and SPEC.loader is not None
 agents = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(agents)
@@ -2070,7 +2070,7 @@ class WindowsSessionTests(unittest.TestCase):
         start = 1_790_000_000_000
         stamp = lambda ms: datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat(timespec="seconds")
         with tempfile.TemporaryDirectory() as directory:
-            waiting = Path(directory) / "codexbar-agentview" / "waiting.json"
+            waiting = Path(directory) / "sterna" / "waiting.json"
             waiting.parent.mkdir()
 
             def run(state: object, pane: str = "7") -> str:

@@ -1,4 +1,4 @@
-"""codexbar_waiting.py end to end: real state files, commands, verifiers and gh.
+"""sterna_waiting.py end to end: real state files, commands, verifiers and gh.
 
 Most CLI calls run main() in this process: each is still a separate call that
 reads and writes the state on disk, without a Python start. A call spawns the
@@ -29,10 +29,10 @@ SCRIPT_PATH = (
     Path(__file__).resolve().parents[1]
     / "contents"
     / "scripts"
-    / "codexbar_waiting.py"
+    / "sterna_waiting.py"
 )
 sys.path.insert(0, str(SCRIPT_PATH.parent))
-import codexbar_waiting as waiting  # noqa: E402  (after the path insert above)
+import sterna_waiting as waiting  # noqa: E402  (after the path insert above)
 
 SID = "01a1abf1-15c8-748b-b9fa-126ebc0b88e5"
 CALLER_DEADLINE_S = 5
@@ -48,7 +48,7 @@ class WaitingRuntimeTests(unittest.TestCase):
         self.helper = self.root / "helper project"
         self.project = self.root / "pane project"
         self.bin = self.root / "bin"
-        self.state_dir = self.root / "state" / "codexbar-agentview"
+        self.state_dir = self.root / "state" / "sterna"
         for directory in (self.home, self.helper, self.project, self.bin, self.state_dir):
             directory.mkdir(parents=True)
         self.env = {

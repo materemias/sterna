@@ -13,7 +13,7 @@ fit its providers. Toasts are hidden so none covers a shot. WORK keeps the raw s
 layout JSON; the next run replaces it.
 
     headless-gui --size 1600x1000 -- uv run film/shoot_tern.py [WORK]
-        (default WORK /tmp/codexbar-agentview-shots-tern)
+        (default WORK /tmp/sterna-shots-tern)
 
 Needs Tern and a Wayland session; headless-gui keeps the window off your desktop.
 """
@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import take_tern as base  # noqa: E402
 
 DOCS = base.REPO / "docs/tern"
-COMMAND = "plugin.codexbar-agentview."
+COMMAND = "plugin.sterna."
 # The dashboard's tab strip, in this order, and the Settings dialog over it.
 TABS = ["usage", "agents", "waiting", "history"]
 TAB = r"sf-tabs\.kit-tabs>div\.kit-tab\.sf-tab[.a-z-]*$"
@@ -86,7 +86,7 @@ class Shots(base.Take):
             time.sleep(0.2)
 
     def dashboard_block(self) -> dict | None:
-        return next((b for b in self.blocks() if str(b.get("program", "")).startswith("codexbar-agentview.dashboard")), None)
+        return next((b for b in self.blocks() if str(b.get("program", "")).startswith("sterna.dashboard")), None)
 
     def open_dashboard(self):
         """Opens Agents, which places the dashboard beside the tab's panes, then zooms its pane."""
@@ -142,6 +142,18 @@ class Shots(base.Take):
         self.open_dashboard()
         # The first row is selected, its buttons open under it.
         self.save(self.snap("agents"), "agents")
+        # Fuzzy search: words match in any order and every match is highlighted.
+        self.ctl("type", json.dumps("review"))
+        time.sleep(0.8)
+        self.save(self.snap("agents-filtered"), "agents-filtered")
+        # Esc clears the filter and keeps the selected session; Space peeks at it.
+        self.ctl("key", "Escape")
+        time.sleep(0.4)
+        self.ctl("key", "Space")
+        time.sleep(0.8)
+        self.save(self.snap("agents-conversation"), "agents-conversation")
+        self.ctl("key", "Space")
+        time.sleep(0.4)
         self.usage()
         self.show_tab("history")
         self.save(self.snap("history"), "history")
@@ -159,4 +171,4 @@ class Shots(base.Take):
 
 
 if __name__ == "__main__":
-    Shots(Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp/codexbar-agentview-shots-tern").resolve()).run()
+    Shots(Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp/sterna-shots-tern").resolve()).run()

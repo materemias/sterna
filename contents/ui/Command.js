@@ -15,5 +15,5 @@ function cliPath(configured) {
 // URL of one of our state files, from QtCore's GenericStateLocation (a QUrl;
 // its escaping stays intact for XHR).
 function stateFileUrl(stateLocation, name) {
-    return stateLocation.toString().replace(/\/$/, "") + "/codexbar-agentview/" + name
+    return stateLocation.toString().replace(/\/$/, "") + "/sterna/" + name
 }

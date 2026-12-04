@@ -1,6 +1,6 @@
-/* CodexBar AgentView dashboard, scoped to the block's regions; the rules after it also reach the session card. */
+/* Sterna dashboard, scoped to the block's regions; the rules after it also reach the session card. */
 
-[data-surface='plugin.codexbar-agentview.dashboard'] {
+[data-surface='plugin.sterna.dashboard'] {
 	/* Agents and History: the list takes all the height under the tabs and filter.
 	   The region sizes its content to fit, so `.cb-fill` takes the region's box. */
 	&.sf-main {
@@ -30,31 +30,31 @@
 		min-height: 0;
 	}
 
-	[data-role='codexbar.pct'] {
+	[data-role='sterna.pct'] {
 		text-align: right;
 	}
 
 	/* Usage: the brighter tail of a bar is the recent share; the rest is dimmed. */
-	.sf-meter[data-role='codexbar.bar'] .sf-mt-part.first:not(.last),
-	.sf-meter[data-role='codexbar.bar-orange'] .sf-mt-part.first:not(.last) {
+	.sf-meter[data-role='sterna.bar'] .sf-mt-part.first:not(.last),
+	.sf-meter[data-role='sterna.bar-orange'] .sf-mt-part.first:not(.last) {
 		opacity: .5;
 	}
-	.sf-meter[data-role='codexbar.bar-orange'] .sf-mt-fill,
-	.sf-meter[data-role='codexbar.bar-orange'] .sf-mt-part {
+	.sf-meter[data-role='sterna.bar-orange'] .sf-mt-fill,
+	.sf-meter[data-role='sterna.bar-orange'] .sf-mt-part {
 		background: #f97316;
 	}
-	[data-role='codexbar.unused'] {
+	[data-role='sterna.unused'] {
 		opacity: .5;
 	}
 
 	/* Agents and History: folder and section heads inside the list. */
-	[data-role='codexbar.group'] {
+	[data-role='sterna.group'] {
 		align-items: center;
 		gap: 10px;
 		padding: 10px 8px 3px;
 		color: var(--t2);
 	}
-	[data-role='codexbar.group']:first-child {
+	[data-role='sterna.group']:first-child {
 		padding-top: 2px;
 	}
 
@@ -73,10 +73,10 @@
 		box-shadow: inset 2px 0 0 var(--sf-warn);
 	}
 	/* A working session's dot pulses; a fulfilled wait has nothing left to do. */
-	.sf-item[data-tone='success']:not([data-role='codexbar.waiting']) .sf-item-label .sf-t-success:first-child {
-		animation: codexbar-pulse 1.6s ease-in-out infinite;
+	.sf-item[data-tone='success']:not([data-role='sterna.waiting']) .sf-item-label .sf-t-success:first-child {
+		animation: sterna-pulse 1.6s ease-in-out infinite;
 	}
-	.sf-item[data-role='codexbar.old'] {
+	.sf-item[data-role='sterna.old'] {
 		opacity: .55;
 	}
 
@@ -89,7 +89,7 @@
 	}
 
 	/* While filtering: where the row matched, in an inset panel under it like the open conversation. */
-	[data-role='codexbar.snippet'] {
+	[data-role='sterna.snippet'] {
 		margin: 0 0 6px 42px;
 		padding: 6px 12px;
 		border-radius: 8px;
@@ -98,19 +98,19 @@
 	}
 
 	/* Waiting: what happened and the free-text "Waiting for: …" line, under their row's label. */
-	[data-role='codexbar.headline'],
-	[data-role='codexbar.waitingfor'] {
+	[data-role='sterna.headline'],
+	[data-role='sterna.waitingfor'] {
 		margin: -2px 0 4px 42px;
 	}
 
 	/* The selected row's recap, buttons and conversation, indented under it. */
-	[data-role='codexbar.peek'] {
+	[data-role='sterna.peek'] {
 		margin: 3px 0 8px 30px;
 		padding: 3px 0 3px 12px;
 		box-shadow: inset 1px 0 0 var(--l2);
 	}
 	/* The open conversation: an inset panel, so its turns don't read as part of the list. */
-	[data-role='codexbar.conv'] {
+	[data-role='sterna.conv'] {
 		padding: 8px 12px;
 		border-radius: 8px;
 		background: var(--well, var(--l1));
@@ -130,13 +130,13 @@
 
 /* Waiting tab and session card (a canvas, outside the block): a PR the session
    only mentions. The link color would beat the `muted` token. */
-[data-role='codexbar.pr'] .sf-link.sf-t-muted {
+[data-role='sterna.pr'] .sf-link.sf-t-muted {
 	color: inherit;
 	opacity: .65;
 }
 
 /* Session card (a canvas, outside the block): its outcome, tinted like a Waiting row. */
-[data-role='codexbar.banner'] {
+[data-role='sterna.banner'] {
 	padding: 6px 10px;
 	border-radius: 6px;
 
@@ -156,7 +156,7 @@
    card; the sentence underlines on hover, as Tern's links do. It spans the composer box: 8px in, as
    the composer outside the console layout, and in the console the composer's own column (Tern's
    rule for `omp.composer.focus`), with room under it for the meters drawn over the box's top edge. */
-.sf-row[data-role^='codexbar.wait-row'] {
+.sf-row[data-role^='sterna.wait-row'] {
 	--tc: var(--t3);
 	box-sizing: border-box;
 	flex: none;
@@ -168,23 +168,23 @@
 	box-shadow: inset 0 0 0 1px rgb(from var(--tc) r g b / 24%);
 	cursor: pointer;
 
-	&[data-role='codexbar.wait-row.fulfilled'] {
+	&[data-role='sterna.wait-row.fulfilled'] {
 		--tc: var(--sf-ok);
 	}
-	&:is([data-role='codexbar.wait-row.attention'], [data-role='codexbar.wait-row.overdue']) {
+	&:is([data-role='sterna.wait-row.attention'], [data-role='sterna.wait-row.overdue']) {
 		--tc: var(--sf-warn);
 	}
-	> [data-role='codexbar.wait-mark'] {
+	> [data-role='sterna.wait-mark'] {
 		flex: none;
 	}
-	> [data-role='codexbar.wait-text'] {
+	> [data-role='sterna.wait-text'] {
 		flex: 1 1 auto;
 		min-width: 0;
 		overflow: hidden;
 		white-space: nowrap;
 		text-overflow: ellipsis;
 	}
-	&:hover > [data-role='codexbar.wait-text'] {
+	&:hover > [data-role='sterna.wait-text'] {
 		text-decoration: underline;
 		text-decoration-color: rgb(from var(--accent) r g b / 45%);
 	}
@@ -194,13 +194,23 @@
 	}
 }
 
-.sf-chat-console .sf-row[data-role^='codexbar.wait-row'] {
+.sf-chat-console .sf-row[data-role^='sterna.wait-row'] {
 	width: calc(min(100%, 1040px) - var(--cn-gut) + 12px);
 	margin-left: calc(max(0px, (100% - 1040px) / 2) + var(--cn-gut) - 12px);
 	margin-right: 0;
 }
 
-@keyframes codexbar-pulse {
+/* The About page's logo (prefs.layer): centered on the page, not in a card. */
+[data-surface='plugin.sterna.dashboard'] .pf-sec[data-sec='about.logo'] .pf-preview {
+	background: none;
+	border: none;
+	box-shadow: none;
+	padding: 0;
+	display: flex;
+	justify-content: center;
+}
+
+@keyframes sterna-pulse {
 	0%, 100% { opacity: 1; }
 	50% { opacity: .35; }
 }

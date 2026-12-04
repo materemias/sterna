@@ -2,10 +2,16 @@
 
 ## Unreleased
 
+### Breaking
+
+- CodexBar AgentView is now Sterna: after updating, reinstall the omp extension, restart omp.
+- The Plasma widget's ID is `io.github.materemias.sterna`: follow its upgrade steps to keep it.
+
 ### Features
 
 - Claude, Codex, z.ai and OpenCode Go usage comes from omp first, the CodexBar CLI as fallback.
 - Settings list only the usage providers that are logged in, including any omp reports.
+- The About pages show Sterna's logo and the installed codexbar CLI's version.
 
 ### Docs
 

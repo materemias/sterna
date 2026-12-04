@@ -1,4 +1,4 @@
-"""The omp extension (omp-extension/waitingfor.ts) under bun, against a fake codexbar_waiting.py."""
+"""The omp extension (omp-extension/waitingfor.ts) under bun, against a fake sterna_waiting.py."""
 
 import json
 import shutil
@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_codexbar_waiting import EXTENSION_PATH, SCRIPT_PATH, SID, extension_folder, run_extension_driver  # noqa: E402
+from test_sterna_waiting import EXTENSION_PATH, SCRIPT_PATH, SID, extension_folder, run_extension_driver  # noqa: E402
 
 # Logs each call to CLI_LOG, then answers as the CLI would for one session SID. FAKE_SLOW: a command
 # that takes 5 s; FAKE_PROMPTS: the prompts the first claim-prompts hands out (queued until then).
@@ -131,7 +131,7 @@ console.log(JSON.stringify(["2026-11-07 10:30am standup", "snooze 2026-11-07 9.3
         answer = self.drive({"tool": {"action": "stop", "wait": "w1"}}, timeout_ms=500, FAKE_SLOW="stop")
         self.assertEqual(
             answer["result"],
-            "codexbar_waiting.py timed out after 0.5 s; the change may have been saved: call list before retrying",
+            "sterna_waiting.py timed out after 0.5 s; the change may have been saved: call list before retrying",
         )
 
     def test_a_resent_prompt_already_in_the_transcript_is_acked_without_a_second_send(self) -> None:
@@ -152,7 +152,7 @@ console.log(JSON.stringify(["2026-11-07 10:30am standup", "snooze 2026-11-07 9.3
             shutil.copy(EXTENSION_PATH, extension)
             (root / "package" / "tern").mkdir()
             (root / "package" / "tern" / "plugin.toml").write_text('id = "x"\nversion = "1.0.0"\n', encoding="utf-8")
-            state = root / "state" / "codexbar-agentview"
+            state = root / "state" / "sterna"
             state.mkdir(parents=True)
             answer = run_extension_driver(self, r"""
 import * as fs from "node:fs";
@@ -167,9 +167,9 @@ console.log(JSON.stringify(said));
 """, EXTENSION=str(extension), CHECK=str(state / "update_check.json"), XDG_STATE_HOME=str(root / "state"))
             markers = sorted(path.name for path in state.glob("update_announced-*"))
         self.assertEqual(answer[:2], [None, None], "up to date, then a check too old to trust")
-        self.assertEqual(answer[2], f"CodexBar AgentView 1.1.0 is out: update from Tern's settings › About, or `git -C {root / 'package'} pull --ff-only`")
+        self.assertEqual(answer[2], f"Sterna 1.1.0 is out: update from Tern's settings › About, or `git -C {root / 'package'} pull --ff-only`")
         self.assertIsNone(answer[3], "said once")
-        self.assertTrue(answer[4].startswith("CodexBar AgentView 1.2.0 is out"), answer)
+        self.assertTrue(answer[4].startswith("Sterna 1.2.0 is out"), answer)
         self.assertEqual(markers, ["update_announced-1.2.0"])
 
 

@@ -3,7 +3,7 @@
 
 Requires qml6 with QtTest and Plasma/Kirigami, and localedef with en_GB locale
 sources. The compiled locale and appearance settings stay in the output directory.
-Run: python3 tests/render_screenshots.py --output /tmp/codexbar-screenshots
+Run: python3 tests/render_screenshots.py --output /tmp/sterna-screenshots
 The host extracts unchanged display helpers from main.qml, not its execution code.
 Outputs usage.png, agents.png and history.png, plus fixture.json, geometry.json,
 assessment.json and render.log. --width and --height allow narrow-layout captures.
@@ -326,13 +326,13 @@ def prepare(output, plasmoid=PLASMOID):
                        QT_LOGGING_RULES="*.debug=false;qml.debug=true;qml.warning=true;qt.qml.warning=true",
                        QT_FORCE_STDERR_LOGGING="1",
                        LANG="en_GB.UTF-8", LC_ALL="en_GB.UTF-8", LOCPATH=str(locale_dir),
-                       DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent-codexbar-preview-bus", TZ="UTC")
+                       DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent-sterna-preview-bus", TZ="UTC")
     return environment, f"{theme_name}/{scheme.name}"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=Path("/tmp/codexbar-screenshots"))
+    parser.add_argument("--output", type=Path, default=Path("/tmp/sterna-screenshots"))
     parser.add_argument("--width", type=int, default=864)
     parser.add_argument("--height", type=int, default=895)
     args = parser.parse_args()

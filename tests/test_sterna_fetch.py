@@ -24,10 +24,10 @@ SCRIPT_PATH = (
     Path(__file__).resolve().parents[1]
     / "contents"
     / "scripts"
-    / "codexbar_fetch.py"
+    / "sterna_fetch.py"
 )
 sys.path.insert(0, str(SCRIPT_PATH.parent))
-SPEC = importlib.util.spec_from_file_location("codexbar_fetch", SCRIPT_PATH)
+SPEC = importlib.util.spec_from_file_location("sterna_fetch", SCRIPT_PATH)
 assert SPEC is not None and SPEC.loader is not None
 fetch = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(fetch)
@@ -962,7 +962,7 @@ class UsageCacheTests(IsolatedUsageTestCase):
         super().setUp()
         self.now = dt.datetime.now(dt.timezone.utc)
         self.measured = self.now - dt.timedelta(minutes=5)
-        self.cache_path = self.home / ".local/state/codexbar-agentview/usage_cache.json"
+        self.cache_path = self.home / ".local/state/sterna/usage_cache.json"
 
     def record(self, provider="codex", account="a@example.com", used=42) -> dict:
         return fetch._normalize_record(provider, {
@@ -1671,7 +1671,7 @@ class StateMigrationTests(IsolatedUsageTestCase):
         (legacy / "claude-oauth-cache.lock").write_text("")
 
         target = fetch.state_paths.migrate()
-        self.assertEqual(target, self.home / ".local/state/codexbar-agentview")
+        self.assertEqual(target, self.home / ".local/state/sterna")
         if not WINDOWS:  # Windows folders have no mode bits; the profile's ACL keeps them private.
             self.assertEqual(target.stat().st_mode & 0o777, 0o700)
         self.assertEqual(sorted(path.name for path in target.iterdir()), [
@@ -1692,13 +1692,76 @@ class StateMigrationTests(IsolatedUsageTestCase):
         legacy.mkdir()
         (legacy / "agents.json").write_text("old history")
         (legacy / "usage_cache.json").write_text("old usage")
-        target = self.home / ".local/state/codexbar-agentview"
+        target = self.home / ".local/state/sterna"
         target.mkdir(parents=True)
         (target / "agents.json").write_text("new history")
 
         fetch.state_paths.migrate()
         self.assertEqual((target / "agents.json").read_text(), "new history")
         self.assertEqual((target / "usage_cache.json").read_text(), "old usage")
+
+    def test_the_pre_rename_directory_moves_and_old_helpers_still_reach_it(self) -> None:
+        state = self.home / ".local/state"
+        former = state / "codexbar-agentview"
+        (former / "agents").mkdir(parents=True)
+        (former / "waiting.json").write_text("waits")
+
+        target = fetch.state_paths.migrate()
+        self.assertEqual((target / "waiting.json").read_text(), "waits")
+        self.assertTrue((target / "agents").is_dir())
+        # A helper from before the rename writes through the old name into the new directory.
+        (former / "agents.json").write_text("from an old helper")
+        self.assertEqual((target / "agents.json").read_text(), "from an old helper")
+
+        fetch.state_paths.migrate()
+        self.assertEqual((target / "waiting.json").read_text(), "waits")
+
+    def test_state_made_under_the_new_name_first_joins_the_former(self) -> None:
+        state = self.home / ".local/state"
+        former, target = state / "codexbar-agentview", state / "sterna"
+        former.mkdir(parents=True)
+        (former / "waiting.json").write_text("waits")
+        (former / "heartbeat").write_text("old")
+        # An omp session started before any helper, or a pre-rename helper after an interrupted move.
+        target.mkdir()
+        (target / "heartbeat").write_text("new")
+
+        fetch.state_paths.migrate()
+        self.assertEqual(((target / "waiting.json").read_text(), (target / "heartbeat").read_text()),
+                         ("waits", "new"))
+        self.assertTrue(former.is_symlink())
+        [kept] = state.glob("codexbar-agentview.old-*")
+        self.assertEqual((kept / "heartbeat").read_text(), "old")
+
+    def test_a_move_cut_short_before_its_link_is_finished_by_the_next_run(self) -> None:
+        state = self.home / ".local/state"
+        former, target = state / "codexbar-agentview", state / "sterna"
+        former.mkdir(parents=True)
+        (former / "waiting.json").write_text("waits")
+        with mock.patch.object(fetch.state_paths, "_link_directory", side_effect=OSError("no link")):
+            with self.assertRaises(OSError):
+                fetch.state_paths.migrate()
+        self.assertFalse(former.exists())
+
+        fetch.state_paths.migrate()
+        self.assertTrue(former.is_symlink())
+        self.assertEqual((former / "waiting.json").read_text(), "waits")
+        self.assertEqual(sorted(p.name for p in target.iterdir()), ["waiting.json"])
+
+    def test_a_failed_move_makes_no_empty_store(self) -> None:
+        former = self.home / ".local/state/codexbar-agentview"
+        former.mkdir(parents=True)
+        (former / "waiting.json").write_text("waits")
+        # Windows refuses to move a directory while a process holds a file in it open.
+        with mock.patch.object(fetch.state_paths.os, "rename", side_effect=PermissionError("in use")):
+            with self.assertRaises(PermissionError):
+                fetch.state_paths.migrate()
+        self.assertFalse((self.home / ".local/state/sterna").exists())
+        self.assertEqual((former / "waiting.json").read_text(), "waits")
+
+    def test_a_fresh_install_leaves_no_pre_rename_directory(self) -> None:
+        fetch.state_paths.migrate()
+        self.assertFalse((self.home / ".local/state/codexbar-agentview").exists())
 
 
 class RotationTestCase(IsolatedUsageTestCase):

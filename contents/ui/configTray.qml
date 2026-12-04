@@ -55,7 +55,7 @@ Item {
         loadAccounts()
     }
     readonly property string fetchScriptPath: Command.localPath(
-        Qt.resolvedUrl("../scripts/codexbar_fetch.py"))
+        Qt.resolvedUrl("../scripts/sterna_fetch.py"))
     implicitWidth: Kirigami.Units.gridUnit * 22
     implicitHeight: Kirigami.Units.gridUnit * 22
 

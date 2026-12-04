@@ -8,7 +8,7 @@ A script in the window drives it with real key and mouse events and grabs the wi
 times a second; the frames, pointer moves, key presses, captions and scene changes go to
 WORK/timeline.json.
 
-    uv run film/take_kde.py [WORK]   (default /tmp/codexbar-agentview-film-kde)
+    uv run film/take_kde.py [WORK]   (default /tmp/sterna-film-kde)
     uv run film/compose.py kde [WORK]
 
 Needs qml6 with QtTest and Plasma/Kirigami, and localedef, like tests/render_screenshots.py, whose
@@ -32,7 +32,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tests"))
 import render_screenshots as rs  # noqa: E402
 
-WORK = Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp/codexbar-agentview-film-kde").resolve()
+WORK = Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp/sterna-film-kde").resolve()
 # The desktop in logical pixels, shot at DPR device pixels per logical pixel.
 SCREEN = (1280, 720)
 DPR = 1.5
@@ -675,7 +675,7 @@ Window {
     property var script: [
         function() {
             cut("wide")
-            caption("CodexBar AgentView", "Your agents and limits, in the panel.")
+            caption("Sterna", "Your agents and limits, in the panel.")
             note({kind: "move", surface: "desktop", x: pointer.x, y: pointer.y})
             return 3000
         },
@@ -755,7 +755,7 @@ Window {
         },
         function() { click(target); return 2600 },
         function() {
-            caption("CodexBar AgentView for KDE Plasma", "Every agent, one keystroke away.")
+            caption("Sterna for KDE Plasma", "Every agent, one keystroke away.")
             hidePointer()
             // The real pointer leaves the popup too, so no tooltip stays up in the last shot.
             input.mouseMove(window.contentItem, window.width * 0.3, window.height * 0.85)
@@ -815,7 +815,7 @@ def shadow(path: Path):
 
 def main():
     # Only a folder an earlier take made (it holds SENTINEL) is cleared; anything else is refused.
-    sentinel = WORK / ".codexbar-agentview-film"
+    sentinel = WORK / ".sterna-film"
     if WORK.exists():
         if not sentinel.exists():
             sys.exit(f"{WORK} exists and wasn't made by film/take_kde.py: pick a new folder")

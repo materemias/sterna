@@ -46,15 +46,15 @@ Besides Python 3.10+ and the optional tools in the README's
    on the machine that runs it:
 
    ```sh
-   git clone https://github.com/materemias/codexbar-agentview
-   cd codexbar-agentview
+   git clone https://github.com/materemias/sterna
+   cd sterna
    cmake -S . -B build
    cmake --build build
    kpackagetool6 -t Plasma/Applet -i build/package
    ```
 
 2. Right-click the panel → **Enter Edit Mode** → **Add Widgets…**, search for
-   **CodexBar AgentView** and drag it onto the panel.
+   **Sterna** and drag it onto the panel.
 3. In the widget's settings, open **Agents** and click **Install**, then run
    `systemctl --user restart plasma-plasmashell.service` once. Agents and
    History stay empty until you do.
@@ -92,7 +92,7 @@ which turns it into one meter per account
   (off by default). Alerts from one refresh arrive as one notification.
 - **Track usage** (Settings → Backend) turns usage tracking off; Tern has its
   own switch.
-- **Settings:** right-click the widget → **Configure CodexBar AgentView**.
+- **Settings:** right-click the widget → **Configure Sterna**.
   They are separate from Tern's.
 
 ## Update
@@ -109,8 +109,27 @@ systemctl --user start plasma-plasmashell.service
 ```
 
 If an update deleted files, replace the `-u` line with
-`kpackagetool6 -t Plasma/Applet -r io.github.materemias.codexbaragentview`
+`kpackagetool6 -t Plasma/Applet -r io.github.materemias.sterna`
 followed by `kpackagetool6 -t Plasma/Applet -i build/package`.
+
+### Upgrading from CodexBar AgentView
+
+The widget ID changed with the rename to Sterna. Point the existing panel
+widget at the new package so it keeps its place and settings:
+
+```sh
+git pull
+cmake -S . -B build && cmake --build build
+systemctl --user stop plasma-plasmashell.service
+kpackagetool6 -t Plasma/Applet -i build/package
+sed -i 's/^plugin=io\.github\.materemias\.codexbaragentview$/plugin=io.github.materemias.sterna/' \
+  ~/.config/plasma-org.kde.plasma.desktop-appletsrc
+kpackagetool6 -t Plasma/Applet -r io.github.materemias.codexbaragentview
+systemctl --user start plasma-plasmashell.service
+```
+
+Then click widget settings → **Agents** → **Install** again: it registers
+`sterna://` and removes the old `codexbar-agentview://` handler.
 
 ### Upgrading from codexbar-kde
 
@@ -122,7 +141,7 @@ git pull
 cmake -S . -B build && cmake --build build
 systemctl --user stop plasma-plasmashell.service
 kpackagetool6 -t Plasma/Applet -i build/package
-sed -i 's/^plugin=org\.codexbar\.plasmoid$/plugin=io.github.materemias.codexbaragentview/' \
+sed -i 's/^plugin=org\.codexbar\.plasmoid$/plugin=io.github.materemias.sterna/' \
   ~/.config/plasma-org.kde.plasma.desktop-appletsrc
 kpackagetool6 -t Plasma/Applet -r org.codexbar.plasmoid
 systemctl --user start plasma-plasmashell.service
@@ -135,5 +154,5 @@ Then click widget settings → **Agents** → **Install** again.
 Click Settings → Agents → **Remove** if you installed the integration, then:
 
 ```sh
-kpackagetool6 -t Plasma/Applet -r io.github.materemias.codexbaragentview
+kpackagetool6 -t Plasma/Applet -r io.github.materemias.sterna
 ```

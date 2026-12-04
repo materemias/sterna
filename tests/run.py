@@ -3,7 +3,7 @@
 
     python tests/run.py              every test, a worker per CPU
     python tests/run.py -j 4 -v      four workers, one line per test
-    python tests/run.py test_codexbar_waiting test_codexbar_fetch.FetchTests
+    python tests/run.py test_sterna_waiting test_sterna_fetch.FetchTests
     python tests/run.py --durations 10    then the ten slowest tests
 
 Workers are long-lived, so each imports a module once, and they pull tests one

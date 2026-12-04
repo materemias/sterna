@@ -18,7 +18,7 @@ from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "contents" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
-import codexbar_focus as focus  # noqa: E402
+import sterna_focus as focus  # noqa: E402
 import state_paths  # noqa: E402
 
 WINDOWS = state_paths.WINDOWS
@@ -300,7 +300,7 @@ class SessionOperationOwnershipTests(unittest.TestCase):
 
         scripts, directory, action, mode, provider, port = sys.argv[1:]
         sys.path.insert(0, scripts)
-        import codexbar_focus as focus
+        import sterna_focus as focus
 
         root = Path(directory)
         channel = socket.create_connection(("127.0.0.1", int(port)), timeout=10)
@@ -418,7 +418,7 @@ class SessionOperationOwnershipTests(unittest.TestCase):
         if WINDOWS:
             # Path.home(), and what Python needs to start at all.
             self.env.update(USERPROFILE=self.env["HOME"], SYSTEMROOT=os.environ["SYSTEMROOT"])
-        self.path = Path(self.env["XDG_STATE_HOME"]) / "codexbar-agentview" / "agents.json"
+        self.path = Path(self.env["XDG_STATE_HOME"]) / "sterna" / "agents.json"
         self.path.parent.mkdir()
         self.record = entry(
             provider="codex", sessionId="same-session", cwd=str(self.root),
@@ -998,7 +998,7 @@ class ResumeShellTests(unittest.TestCase):
             mock.patch.object(focus.state_paths, "migrate"),
             mock.patch.object(focus, "focus", return_value=0) as action,
         ):
-            self.assertEqual(focus.main(["codexbar-agentview://focus/sid%20one%2Fx/?q#f"]), 0)
+            self.assertEqual(focus.main(["sterna://focus/sid%20one%2Fx/?q#f"]), 0)
         action.assert_called_once_with("sid one/x")
 
 
@@ -1006,7 +1006,7 @@ class PlatformFocusTests(unittest.TestCase):
     def test_default_and_plugin_modes_disable_only_platform_specific_focus(self) -> None:
         for platform, expected in (("darwin", False), ("linux", True), ("win32", False)):
             with mock.patch.object(focus.sys, "platform", platform):
-                module = runpy.run_path(str(SCRIPTS / "codexbar_focus.py"))
+                module = runpy.run_path(str(SCRIPTS / "sterna_focus.py"))
                 self.assertIs(module["USE_KWIN"], expected)
         with (
             mock.patch.object(focus.sys, "platform", "linux"),

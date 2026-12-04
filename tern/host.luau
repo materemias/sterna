@@ -1,17 +1,17 @@
--- Host half of the CodexBar AgentView plugin: one poller per daemon, dashboard and settings.
+-- Host half of the Sterna plugin: one poller per daemon, dashboard and settings.
 --
 -- Data comes from the KDE applet's helpers next to this folder
--- (../contents/scripts): codexbar_fetch.py is the provider normalization path
--- and codexbar_agents.py writes agents.json under $XDG_STATE_HOME/codexbar-agentview
--- (default ~/.local/state/codexbar-agentview, %LOCALAPPDATA%\codexbar-agentview on Windows). While the applet runs,
+-- (../contents/scripts): sterna_fetch.py is the provider normalization path
+-- and sterna_agents.py writes agents.json under $XDG_STATE_HOME/sterna
+-- (default ~/.local/state/sterna, %LOCALAPPDATA%\sterna on Windows). While the applet runs,
 -- its data is fresh and reused; the plugin only runs a helper when the data it
 -- would read is older than the applet's own cadence.
 --
--- codexbar_waiting.py owns the sessions set aside. This half calls its `tick`,
+-- sterna_waiting.py owns the sessions set aside. This half calls its `tick`,
 -- shows its view on the Waiting tab and publishes what the window half needs:
 -- `waitingView`, the outbox `waitingActions`, `paneSessions`, the set-aside
 -- items `waitingMenu`; the window half answers with `waitingRequest`, which
--- `codexbar-agentview://request` wakes it for, and `waitingPoke`.
+-- `sterna://request` wakes it for, and `waitingPoke`.
 
 local ui = tern.ui
 
@@ -63,11 +63,11 @@ local STATE_DIR = (
 	elseif tern.runtime.os == "windows" and (string.match(XDG_STATE, "^%a:[\\/]") or string.match(XDG_STATE, "^[\\/]")) then XDG_STATE
 	elseif tern.runtime.os == "windows" and string.match(tern.getenv("LOCALAPPDATA") or "", "^%a:[\\/]") then tern.getenv("LOCALAPPDATA") :: string
 	else HOME .. "/.local/state"
-) .. "/codexbar-agentview"
+) .. "/sterna"
 local AGENTS_FILE = STATE_DIR .. "/agents.json"
 local WAITING_FILE = STATE_DIR .. "/waiting.json"
 local WAITING_VIEW_FILE = STATE_DIR .. "/waiting_view.json"
-local WAITING_CLI = "codexbar_waiting.py"
+local WAITING_CLI = "sterna_waiting.py"
 -- `tick` runs `command` waits (60 s each, six at a time) and GitHub polls; a
 -- killed tick loses the checks it already claimed.
 local WAITING_TIMEOUT_MS = 600000
@@ -76,12 +76,20 @@ local WAITING_RETRY_S = 60
 -- The window half runs the helpers too, with the same interpreter (argv prefix).
 tern.kv.set("python", PYTHON)
 
--- One-shot: carry settings over from the plugin's former id `codexbar`.
+-- One-shot: carry the plugin's state over from its former ids, `codexbar-agentview`, then `codexbar`.
 if tern.kv.get("settings") == nil then
-	local ok, raw = pcall(tern.fs.read, tern.plugin.data .. "/../codexbar/kv.json", 1024 * 1024)
-	local okj, old = pcall(tern.json.decode, if ok then raw else "")
-	if okj and type(old) == "table" and type(old.settings) == "table" then
-		tern.kv.set("settings", old.settings)
+	for _, former in { "codexbar-agentview", "codexbar" } do
+		local ok, raw = pcall(tern.fs.read, tern.plugin.data .. "/../" .. former .. "/kv.json", 1024 * 1024)
+		local okj, old = pcall(tern.json.decode, if ok then raw else "")
+		if okj and type(old) == "table" and type(old.settings) == "table" then
+			-- Pending resumes, launches and toasts too, not only settings.
+			for key, value in old do
+				if tern.kv.get(key) == nil then
+					tern.kv.set(key, value)
+				end
+			end
+			break
+		end
 	end
 end
 local FORECAST_URL = "https://codex-reset.com/api/forecast"
@@ -114,7 +122,7 @@ local TAB_NAMES = { usage = "Usage", agents = "Agents", waiting = "Waiting", his
 -- `tern.kv` key `settings`, a table; only this host half writes settings.
 
 local DEFAULTS = {
-	-- Usage tracking: every usage fetch, cache read and usage view. Off starts no codexbar_fetch.py.
+	-- Usage tracking: every usage fetch, cache read and usage view. Off starts no sterna_fetch.py.
 	usage = true,
 	-- Usage from `omp usage` first; off reads the CodexBar CLI only.
 	ompUsage = true,
@@ -132,7 +140,7 @@ local DEFAULTS = {
 	includeUntracked = true,
 	includeNonTern = false,
 	hideOld = false,
-	-- codexbar_update.py asks GitHub for the latest release, at most once a day.
+	-- sterna_update.py asks GitHub for the latest release, at most once a day.
 	updateCheck = true,
 }
 
@@ -188,7 +196,7 @@ local function cliPath(): string
 		return (string.gsub(configured, "^~", HOME))
 	end
 	-- No codexbar build exists for Windows: its usage comes from Meridian, and
-	-- codexbar_fetch.py says so when this name isn't found.
+	-- sterna_fetch.py says so when this name isn't found.
 	for _, p in if tern.runtime.os == "windows" then {} else {
 		HOME .. "/.local/bin/codexbar",
 		"/usr/bin/codexbar",
@@ -528,8 +536,8 @@ local store = {
 	menuRetryAt = nil :: number?, -- os.clock() when a failed `menu` load runs again
 	loadMenu = nil :: (() -> ())?,
 	hidable = nil :: any, -- (r) -> boolean, set beside waitingOpen
-	companionsLoading = false, -- codexbar_companions.py is running for the About page
-	update = nil :: any, -- codexbar_update.py check's last answer, while the update check is on
+	companionsLoading = false, -- sterna_companions.py is running for the About page
+	update = nil :: any, -- sterna_update.py check's last answer, while the update check is on
 	updateError = nil :: string?, -- why the last check gave no answer
 	updateLoading = false,
 	updateApplying = false, -- `update --apply` is running
@@ -547,6 +555,7 @@ type Settings = {
 	searching: boolean,
 	focus: string?,
 	editing: { row: string, draft: string, cursor: number }?,
+	logo: any?, -- the About page's logo blob, false when it can't be read; read on first show
 }
 
 type Block = {
@@ -789,10 +798,10 @@ local function windowRow(key: string, label: string, w: any, now: number, stale:
 		value = pct / 100,
 		size = "md",
 		grow = 1,
-		role = if lvl == "orange" then "codexbar.bar-orange" else "codexbar.bar",
+		role = if lvl == "orange" then "sterna.bar-orange" else "sterna.bar",
 	}
 	local percent = withp(ui.text({ ui.span(string.format("%d%%", math.floor(pct + 0.5)), if lvl and lvl ~= "ok" then LEVEL_TONE[lvl] else "mono") }),
-		{ min = { w = "5ch" }, basis = "content", role = "codexbar.pct" })
+		{ min = { w = "5ch" }, basis = "content", role = "sterna.pct" })
 	local recent = if stale or not setting("recentUsage") then nil else (if pool then pool.recent else val(w.recent))
 	local tail = 0
 	if type(recent) == "table" then
@@ -875,7 +884,7 @@ local function windowRow(key: string, label: string, w: any, now: number, stale:
 	if #meta > 0 then
 		table.insert(kids, ui.row({ withp(ui.text(""), { min = { w = "11ch" }, basis = "content" }), ui.text(meta) }))
 	end
-	return withp(ui.lines(kids), { key = nodeKey(key), role = if pct < 1 then "codexbar.unused" else nil }), lvl
+	return withp(ui.lines(kids), { key = nodeKey(key), role = if pct < 1 then "sterna.unused" else nil }), lvl
 end
 
 -- The windows a record shows: core windows always, unused extras hidden for one account.
@@ -1054,7 +1063,7 @@ local function cardOf(id: string, head: { any }, body: { Node }, worst: string?,
 	local card = ui.card(head, body)
 	local tone = if failed then "error" elseif stale then "muted" elseif worst == "red" then "error"
 		elseif worst == "orange" or worst == "yellow" then "warning" else nil
-	return withp(card, { key = "p-" .. id, role = "codexbar." .. (PROVIDER_ICONS[id] or "gauge"), tone = tone })
+	return withp(card, { key = "p-" .. id, role = "sterna." .. (PROVIDER_ICONS[id] or "gauge"), tone = tone })
 end
 
 local function rotationIndicator(snap: any, id: string, email: string): string
@@ -1639,12 +1648,12 @@ local function scanAgents()
 	store.scanning = true
 	renderAll()
 	-- The helper keeps 1000 exits; historyRecords shows the setting's share.
-	python("codexbar_agents.py", { "--once" }, 30000, function(res)
+	python("sterna_agents.py", { "--once" }, 30000, function(res)
 		store.scanning = false
 		if res.status ~= 0 then
 			-- Not again on every poll: a sweep that fails is a Python process each time.
 			store.scanRetryAt = os.clock() + 60
-			tern.log.warn("codexbar: agent sweep failed", firstLine(res.stderr))
+			tern.log.warn("sterna: agent sweep failed", firstLine(res.stderr))
 		end
 		store.agentsRaw = "" -- reread
 	end)
@@ -1780,7 +1789,7 @@ local function waitingTick()
 				-- other daemon's windows carry out the rest.
 				publishActions(if type(val(data.actions)) == "table" then val(data.actions) else tern.json.array())
 				if skipped ~= "" and wasSkipped == nil then
-					tern.log.warn("codexbar: waiting tick skipped", skipped)
+					tern.log.warn("sterna: waiting tick skipped", skipped)
 				end
 				if (wasSkipped == nil) ~= (store.waitingSkipped == nil) or hadError then
 					-- The Waiting tab's line about the other daemon, or the warning
@@ -1792,7 +1801,7 @@ local function waitingTick()
 				local detail = if okj and type(data) == "table" then str(data.error) else ""
 				detail = if detail ~= "" then detail else firstLine(res.stderr)
 				store.waitingError = if detail ~= "" then detail else "exit " .. res.status
-				tern.log.warn("codexbar: waiting tick failed", store.waitingError)
+				tern.log.warn("sterna: waiting tick failed", store.waitingError)
 				publishSummary()
 				renderAll() -- the warning line, or the Waiting tab's empty state without a view
 			end
@@ -1825,7 +1834,7 @@ local function waitingTick()
 			store.waitingRecheck = recheck
 		end)
 		if not ok then
-			tern.log.error("codexbar: applying a waiting tick failed", err)
+			tern.log.error("sterna: applying a waiting tick failed", err)
 		end
 		if store.waitingAgain then
 			waitingTick()
@@ -1853,9 +1862,9 @@ local function waitingRun(cx: BlockCx?, what: string, args: { string }, done: ((
 		local detail = if okj and type(data) == "table" then str(data.error) else ""
 		detail = if detail ~= "" then detail else firstLine(res.stderr)
 		if cx then
-			cx:toast("error", "CodexBar AgentView: " .. what .. " failed", detail)
+			cx:toast("error", "Sterna: " .. what .. " failed", detail)
 		else
-			tern.log.warn("codexbar: " .. what .. " failed", detail)
+			tern.log.warn("sterna: " .. what .. " failed", detail)
 		end
 		if done then
 			done(nil)
@@ -2080,7 +2089,7 @@ local function applyUsage(res: ProcessResult)
 		store:noteFatal(data)
 	else
 		local line = firstLine(res.stderr)
-		store.usageError = if res.timed_out then "CodexBar AgentView did not answer in time"
+		store.usageError = if res.timed_out then "Sterna did not answer in time"
 			elseif line ~= "" then line
 			elseif res.status ~= 0 then "exit " .. res.status
 			else "unreadable answer"
@@ -2113,7 +2122,7 @@ local function fetchUsage(automatic: boolean?)
 		table.insert(args, "--forecast-url")
 		table.insert(args, FORECAST_URL)
 	end
-	python("codexbar_fetch.py", args, 90000, function(res)
+	python("sterna_fetch.py", args, 90000, function(res)
 		store.fetching = false
 		if generation ~= store.usageGeneration then
 			local queued = store.fetchQueued
@@ -2150,7 +2159,7 @@ local function fnv1a(s: string): number
 end
 
 -- A digest of what a cache read depends on besides the clock, as its last
--- answer listed it (codexbar_fetch.py's _cache_inputs): the cache, the CLI's
+-- answer listed it (sterna_fetch.py's _cache_inputs): the cache, the CLI's
 -- config, the account logins, Meridian's profiles and omp's rotation files.
 -- Only the digest is kept, so login tokens don't stay in the daemon.
 local function usageInputs(): string
@@ -2178,7 +2187,7 @@ local function readUsageCache(allowFetch: boolean?, reclassify: boolean?, inputs
 	local previous = store.usage
 	local args = providerArgs()
 	table.insert(args, "--cache-only")
-	python("codexbar_fetch.py", args, 30000, function(res)
+	python("sterna_fetch.py", args, 30000, function(res)
 		-- Reads overlap when one is slow, and an earlier one answers older
 		-- files, so only the latest read counts, whatever it measured.
 		if generation ~= store.usageGeneration or seq ~= store.cacheSeq then
@@ -2445,7 +2454,7 @@ local function tick()
 		end
 	end)
 	if not ok then
-		tern.log.error("codexbar:", err)
+		tern.log.error("sterna:", err)
 	end
 	tern.timer(TICK_MS, tick)
 end
@@ -3229,7 +3238,7 @@ local function cardPane(r: any, waiting: boolean): number?
 end
 
 -- A capped list scrolls itself and keeps the selected row in view. The cap is
--- larger than any pane; codexbar.css shrinks the list to the height left under
+-- larger than any pane; sterna.css shrinks the list to the height left under
 -- the tabs and filter (blocks report 80×24 cells whatever their size, still in
 -- Tern 0.9).
 local LIST_MAX = { lines = 1000 }
@@ -3282,13 +3291,13 @@ local function peekNode(b: Block, r: any, history: boolean, found: boolean?): No
 	if b.peek then
 		local turns = turnNodes(r)
 		if #turns > 0 then
-			table.insert(kids, ui.node("scroll", { key = "conv", role = "codexbar.conv", stick = "end", max = { h = "16lines" } }, turns))
+			table.insert(kids, ui.node("scroll", { key = "conv", role = "sterna.conv", stick = "end", max = { h = "16lines" } }, turns))
 		else
 			table.insert(kids, ui.node("empty", { key = "conv", variant = "inline", icon = "message", title = "No recent turns" }))
 		end
 	end
 	-- Keyed by the session, so each conversation keeps its own scroll position.
-	return withp(ui.col(kids), { key = "peek-" .. key, role = "codexbar.peek", gap = "sm" })
+	return withp(ui.col(kids), { key = "peek-" .. key, role = "sterna.peek", gap = "sm" })
 end
 
 local function agentItem(b: Block, r: any, focused: boolean, now: number, q: string): Node
@@ -3308,7 +3317,7 @@ local function agentItem(b: Block, r: any, focused: boolean, now: number, q: str
 		},
 		icon = AGENT_ICONS[str(r.provider)] or "terminal",
 		tone = STATE_TONE[str(r.state)],
-		role = if r.state == "idle" and idleFor > 86400000 then "codexbar.old" else "codexbar.agent",
+		role = if r.state == "idle" and idleFor > 86400000 then "sterna.old" else "sterna.agent",
 	})
 end
 
@@ -3326,7 +3335,7 @@ local function historyItem(b: Block, r: any, now: number, q: string): Node
 		},
 		icon = AGENT_ICONS[str(r.provider)] or "terminal",
 		hint = if b.sel == recordKey(r) and launchable then { "enter" } else nil,
-		role = "codexbar.history",
+		role = "sterna.history",
 	})
 end
 
@@ -3361,7 +3370,7 @@ local function snippetNode(r: any, q: string): Node?
 			prev = p.user
 		end
 	end
-	return withp(ui.col(kids), { key = "snip-" .. recordKey(r), role = "codexbar.snippet", gap = "sm" })
+	return withp(ui.col(kids), { key = "snip-" .. recordKey(r), role = "sterna.snippet", gap = "sm" })
 end
 
 local function addRow(kids: { Node }, row: Node, r: any, q: string)
@@ -3379,7 +3388,7 @@ local function groupHead(key: string, spans: { any }, buttons: { Node }?): Node
 			table.insert(kids, n)
 		end
 	end
-	return withp(ui.row(kids), { key = key, role = "codexbar.group" })
+	return withp(ui.row(kids), { key = key, role = "sterna.group" })
 end
 
 local function listView(b: Block, children: { Node }, empty: Node): Node
@@ -3565,10 +3574,10 @@ do
 			value = value,
 			icon = if str(r.session_id) ~= "" then AGENT_ICONS.omp else "terminal",
 			tone = if outcome then outcome.tone elseif onMe then "warning" else nil,
-			role = "codexbar.waiting",
+			role = "sterna.waiting",
 		}))
 		if headline ~= "" and not (peeked and type(r.on_you) == "table" and #r.on_you > 0) then
-			table.insert(kids, withp(ui.text({ ui.span(clip(headline, 100), outcome.tone) }), { key = "hl-" .. waitKey(r), role = "codexbar.headline" }))
+			table.insert(kids, withp(ui.text({ ui.span(clip(headline, 100), outcome.tone) }), { key = "hl-" .. waitKey(r), role = "sterna.headline" }))
 		end
 	end
 end
@@ -3604,7 +3613,7 @@ do
 			if state ~= "" then
 				table.insert(spans, ui.span("  " .. state, PR_STATE_TOKEN[state] or "muted"))
 			end
-			table.insert(out, withp(ui.text(spans), { key = "pr-" .. nodeKey(str(pr.repo)) .. "-" .. str(pr.number), role = "codexbar.pr" }))
+			table.insert(out, withp(ui.text(spans), { key = "pr-" .. nodeKey(str(pr.repo)) .. "-" .. str(pr.number), role = "sterna.pr" }))
 		end
 		return out
 	end
@@ -3619,7 +3628,7 @@ local function waitingPeek(b: Block, r: any, now: number): Node
 	end
 	local verdict, closeText = closeVerdict(r)
 	if verdict then
-		table.insert(kids, withp(ui.text({ ui.span(closeText, if verdict == "safe" then "success" elseif verdict == "park" then "warning" else "muted") }), { key = "close", role = "codexbar.close" }))
+		table.insert(kids, withp(ui.text({ ui.span(closeText, if verdict == "safe" then "success" elseif verdict == "park" then "warning" else "muted") }), { key = "close", role = "sterna.close" }))
 	end
 	-- As the card's On you: each wait that came, what came, and for a review the agent's reply.
 	local onYou = if type(r.on_you) == "table" and #r.on_you > 0 then r.on_you else nil
@@ -3714,7 +3723,7 @@ local function waitingPeek(b: Block, r: any, now: number): Node
 			table.insert(kids, detailLines("recap", head, { ui.text({ ui.span(recap, "muted") }) }))
 		end
 	end
-	return withp(ui.col(kids), { key = "peek-" .. rowKey, role = "codexbar.peek", gap = "sm" })
+	return withp(ui.col(kids), { key = "peek-" .. rowKey, role = "sterna.peek", gap = "sm" })
 end
 
 -- A line above the groups while the waits may be out of date, the one every
@@ -3731,7 +3740,7 @@ local function waitingView(b: Block, now: number, into: { Node })
 			line = { text = "Another Tern daemon checks these waits", tone = "muted" }
 		end
 		if line then
-			table.insert(into, withp(ui.text({ ui.span(line.text, line.tone) }), { key = "health", role = "codexbar.health" }))
+			table.insert(into, withp(ui.text({ ui.span(line.text, line.tone) }), { key = "health", role = "sterna.health" }))
 		end
 	end
 	local q = string.lower(b.filter)
@@ -3748,7 +3757,7 @@ local function waitingView(b: Block, now: number, into: { Node })
 				for _, s in highlighted(clip(waitingFor, 100), q) do
 					table.insert(spans, s)
 				end
-				table.insert(kids, withp(ui.text(spans), { key = "wf-" .. waitKey(r), role = "codexbar.waitingfor" }))
+				table.insert(kids, withp(ui.text(spans), { key = "wf-" .. waitKey(r), role = "sterna.waitingfor" }))
 			end
 			if peeked then
 				table.insert(kids, waitingPeek(b, r, now))
@@ -3784,9 +3793,6 @@ local function dockView(b: Block, now: number): Node
 		-- Without a snapshot, or with the CLI missing, the error fills the page instead.
 		if store.usageError and store.usage and not store.usageSetup then
 			table.insert(segs, seg("err", store.usageError, { icon = "warn", tone = "error", priority = 3, min = { w = "20ch" } }))
-		end
-		if type(snap) == "table" and str(snap.cliVersion) ~= "" then
-			table.insert(segs, seg("cli", "codexbar " .. str(snap.cliVersion), { side = "right", priority = 1 }))
 		end
 		for _, n in { key("r"), ui.span("\u{a0}refresh   ", "dim"), key("esc"), ui.span("\u{a0}close", "dim") } do
 			table.insert(hints, n)
@@ -3926,7 +3932,7 @@ end
 local function report(cx: BlockCx, what: string, res: ProcessResult)
 	if res.status ~= 0 then
 		local line = firstLine(res.stderr)
-		cx:toast("error", "CodexBar AgentView: " .. what .. " failed", if line ~= "" then line else "exit " .. res.status)
+		cx:toast("error", "Sterna: " .. what .. " failed", if line ~= "" then line else "exit " .. res.status)
 	end
 end
 
@@ -3951,7 +3957,7 @@ local function waitingRequest(b: Block, request: { [string]: any })
 			live = live or p.pane == request.target
 		end
 		if not live then
-			b.cx:toast("info", "CodexBar AgentView: that pane has closed")
+			b.cx:toast("info", "Sterna: that pane has closed")
 			return
 		end
 	end
@@ -3959,19 +3965,19 @@ local function waitingRequest(b: Block, request: { [string]: any })
 	request.seq = tern.now()
 	request.at = os.time()
 	tern.kv.set("waitingRequest", request)
-	b.cx:open("codexbar-agentview://request")
+	b.cx:open("sterna://request")
 end
 
 -- Switching to a session closes the dashboard, like picking from a popup.
 -- `tern focus` reaches a pane in any window but refuses a parked one ("in no
 -- tab"): then the window holding it unparks it into a tab of its own, as the
--- Waiting tab's Open does. codexbar_focus.py keeps Tern's message to itself:
+-- Waiting tab's Open does. sterna_focus.py keeps Tern's message to itself:
 -- exit 4 with `host=tern` is any failed `tern focus` (refusal, timeout, no
 -- Tern), so only the window, which knows whether the pane is parked, tells the
 -- refusal apart; it reports `error` for anything else. Other failures are
 -- reported here.
 local function focusRecord(b: Block, r: any)
-	python("codexbar_focus.py", { "--tern", "codexbar-agentview://focus/" .. str(r.sessionId) }, 15000, function(res)
+	python("sterna_focus.py", { "--tern", "sterna://focus/" .. str(r.sessionId) }, 15000, function(res)
 		local pane = tonumber(val(r.ternPane))
 		local ternFailed = res.status == 4 and string.find(res.stderr, "host=tern", 1, true) ~= nil
 		if ternFailed and str(r.host) == "tern" and pane then
@@ -3988,14 +3994,14 @@ end
 local function launchRecord(b: Block, r: any)
 	local key = recordKey(r)
 	if not LAUNCH_HOSTS[str(r.host)] or str(r.resumeCommand) == "" then
-		b.cx:toast("info", "CodexBar AgentView: " .. str(r.host) .. " sessions can't be relaunched", "Copy the resume command instead")
+		b.cx:toast("info", "Sterna: " .. str(r.host) .. " sessions can't be relaunched", "Copy the resume command instead")
 		return
 	end
 	if b.launched[key] and os.clock() - b.launched[key] < 60 then
 		return
 	end
 	b.launched[key] = os.clock()
-	python("codexbar_focus.py", { "--tern", "--launch", str(r.provider), str(r.sessionId) }, 60000, function(res)
+	python("sterna_focus.py", { "--tern", "--launch", str(r.provider), str(r.sessionId) }, 60000, function(res)
 		report(b.cx, "launch", res)
 		if res.status ~= 0 then
 			b.launched[key] = nil
@@ -4017,7 +4023,7 @@ local function dismiss(b: Block, records: { any })
 	if #records == 0 then
 		return
 	end
-	python("codexbar_agents.py", { "--dismiss", pairsJson(records) }, 15000, function(res)
+	python("sterna_agents.py", { "--dismiss", pairsJson(records) }, 15000, function(res)
 		report(b.cx, "dismiss", res)
 		store.agentsRaw = ""
 	end)
@@ -4037,10 +4043,10 @@ local function restoreAll(b: Block)
 		end
 	end
 	if #targets == 0 then
-		b.cx:toast("info", "CodexBar AgentView: nothing to restore", "Only kitty and Tern sessions relaunch")
+		b.cx:toast("info", "Sterna: nothing to restore", "Only kitty and Tern sessions relaunch")
 		return
 	end
-	python("codexbar_focus.py", { "--tern", "--launch-all", pairsJson(targets) }, 300000, function(res)
+	python("sterna_focus.py", { "--tern", "--launch-all", pairsJson(targets) }, 300000, function(res)
 		-- Keep the cooldown only for the pairs the helper reports as launched.
 		local okj, launched = pcall(tern.json.decode, res.stdout)
 		local done: { [string]: boolean } = {}
@@ -4060,11 +4066,11 @@ end
 
 local function teleport(b: Block, r: any)
 	if r.state ~= "idle" then
-		b.cx:toast("info", "CodexBar AgentView: only idle sessions can move to Tern")
+		b.cx:toast("info", "Sterna: only idle sessions can move to Tern")
 		return
 	end
 	b.busy = recordKey(r)
-	python("codexbar_focus.py", { "--tern", "--teleport", str(r.provider), str(r.sessionId) }, 60000, function(res)
+	python("sterna_focus.py", { "--tern", "--teleport", str(r.provider), str(r.sessionId) }, 60000, function(res)
 		b.busy = nil
 		report(b.cx, "teleport", res)
 		scanAgents()
@@ -4111,7 +4117,7 @@ local function waitingOpen(b: Block, r: any, woken: boolean?)
 	elseif waitLive(r) and str(r.session_id) ~= "" then -- running outside Tern, or in another daemon
 		focusRecord(b, { sessionId = r.session_id })
 	elseif waitLive(r) then
-		b.cx:toast("info", "CodexBar AgentView: that pane is another Tern daemon's")
+		b.cx:toast("info", "Sterna: that pane is another Tern daemon's")
 	else
 		b.busy = key
 		b.cx:render()
@@ -4233,7 +4239,7 @@ local function act(b: Block, name: string)
 			store.diskSearches[q] = search
 			renderAll()
 			-- `=`: a filter that starts with "-" is no option.
-			python("codexbar_agents.py", { "--search-history=" .. q }, 120000, function(res)
+			python("sterna_agents.py", { "--search-history=" .. q }, 120000, function(res)
 				if store.diskSearches[q] ~= search then
 					return
 				end
@@ -4322,7 +4328,7 @@ tern.block.define("dashboard", {
 	end,
 
 	title = function(b: Block): string?
-		return "CodexBar AgentView · " .. TAB_NAMES[b.tab]
+		return "Sterna · " .. TAB_NAMES[b.tab]
 	end,
 
 	view = function(b: Block, cx: BlockCx): BlockView
@@ -4384,7 +4390,7 @@ tern.block.define("dashboard", {
 			main = { ui.el("div", { key = "fill", class = "cb-fill" }, main) }
 		end
 		return {
-			main = withp(ui.col(main), { role = "codexbar.main" }),
+			main = withp(ui.col(main), { role = "sterna.main" }),
 			-- The dock's key hints and status are the dashboard's: the dialog over it takes the keys.
 			dock = if b.settings then nil else dockView(b, now),
 			layer = if b.settings then prefs.layer(b.settings) else nil,
@@ -4527,7 +4533,7 @@ local SETTINGS_LEADS = {
 	providers = "Every provider you are logged in to appears here: omp's logins, Meridian, ~/.claude, ~/.codex and the keys in ~/.codexbar/config.json. A newly detected one starts on; switch one off to hide it from usage and the widget bar.",
 	agents = "Choose which live agents and recently closed sessions appear.",
 	general = "Usage tracking reads the applet's usage cache. It fetches only after two refresh intervals without a measurement, each provider at most once per interval across Tern daemons and the applet. A live Claude fetch may start a probe session when rate-limited.",
-	about = "CodexBar AgentView brings provider usage and coding-agent sessions to KDE Plasma and Tern. It reads usage from omp and the upstream CodexBar CLI.",
+	about = "Sterna brings provider usage and coding-agent sessions to KDE Plasma and Tern. It reads usage from omp and the upstream CodexBar CLI.",
 }
 local SETTINGS_ROWS: { any } = {
 	{ id = "forecast", page = "usage", section = "Details", label = "Codex reset forecast",
@@ -4551,7 +4557,7 @@ for _, row in {
 	{ id = "historyLimit", page = "agents", section = "History", label = "Recently closed sessions",
 		hint = "Show 10 to 1000 same-boot exits. Sessions ended by a reboot are not limited, and a filter searches every exit kept.", kind = "number" },
 	{ id = "usage", page = "general", section = "Usage", label = "Usage tracking",
-		hint = "Fetch and show provider usage: the Usage tab and the usage widgets. Off runs no CodexBar fetch; Agents, Waiting and History stay." },
+		hint = "Fetch and show provider usage: the Usage tab and the usage widgets. Off fetches no usage; Agents, Waiting and History stay." },
 	{ id = "ompUsage", page = "general", section = "Usage", label = "Usage from omp",
 		hint = "Read Claude, Codex, z.ai and OpenCode Go from omp first. The CodexBar CLI serves the other providers, and these when omp is missing or has no reading. Off uses the CodexBar CLI only." },
 	{ id = "refreshSeconds", page = "general", section = "Polling", label = "Usage refresh interval",
@@ -4560,15 +4566,16 @@ for _, row in {
 		hint = "Empty selects the installed CLI automatically. Enter saves, Escape cancels; Ctrl+A clears the draft.", kind = "text" },
 	{ id = "updateCheck", page = "general", section = "Updates", label = "Check for updates",
 		hint = "Check GitHub once a day for a newer release. Nothing else is sent." },
-	-- prefs.updateRows fills these in from codexbar_update.py's answer; the last two show only for a newer release.
-	{ id = "update.version", page = "about", section = "Version", label = "CodexBar AgentView", hint = "", kind = "info" },
+	-- prefs.updateRows fills these in from sterna_update.py's answer; the last two show only for a newer release.
+	{ id = "update.version", page = "about", section = "Version", label = "Sterna", hint = "", kind = "info" },
 	{ id = "update.apply", page = "about", section = "Version", label = "Update", hint = "", kind = "action", hidden = true },
 	{ id = "update.notes", page = "about", section = "Version", label = "Release notes", hint = "", kind = "action",
 		button = "Open GitHub", hidden = true },
-	{ id = "about.kde", page = "about", section = "Projects", label = "CodexBar AgentView",
-		hint = "https://github.com/materemias/codexbar-agentview", kind = "action" },
+	{ id = "about.kde", page = "about", section = "Projects", label = "Sterna",
+		hint = "https://github.com/materemias/sterna", kind = "action" },
+	-- prefs.layer adds the CLI version to the hint once a fetch reported it.
 	{ id = "about.upstream", page = "about", section = "Projects", label = "CodexBar",
-		hint = "https://github.com/steipete/CodexBar", kind = "action" },
+		hint = "https://github.com/steipete/CodexBar", url = "https://github.com/steipete/CodexBar", kind = "action" },
 } do
 	table.insert(SETTINGS_ROWS, row)
 end
@@ -4649,7 +4656,7 @@ local function saveSetting(b: Settings, row: any, value: any): boolean
 			value = rowValue(row, true)
 		end
 		if type(value) ~= "boolean" then
-			b.cx:toast("error", "CodexBar AgentView: invalid provider setting")
+			b.cx:toast("error", "Sterna: invalid provider setting")
 			return false
 		end
 		local disabled = table.clone(setting("disabledProviders"))
@@ -4665,7 +4672,7 @@ local function saveSetting(b: Settings, row: any, value: any): boolean
 	end
 	local parsed = parseSetting(name, value)
 	if parsed == nil then
-		b.cx:toast("error", "CodexBar AgentView: invalid setting", row.label)
+		b.cx:toast("error", "Sterna: invalid setting", row.label)
 		return false
 	end
 	local old = setting(name)
@@ -4831,7 +4838,7 @@ function prefs.new(cx: BlockCx, page: string?, focus: string?): Settings
 	return { cx = cx, page = page :: string, query = "", cursor = 0, searching = row == nil, focus = row, editing = nil }
 end
 
--- The tools that work well with AgentView, as About rows: codexbar_companions.py names each,
+-- The tools that work well with Sterna, as About rows: sterna_companions.py names each,
 -- its benefit, its install link and whether its files are here. Read again each time the
 -- dialog opens (search reaches About rows from every page) or switches to About; nothing polls.
 function prefs.loadCompanions()
@@ -4839,12 +4846,12 @@ function prefs.loadCompanions()
 		return
 	end
 	store.companionsLoading = true
-	python("codexbar_companions.py", {}, 15000, function(res)
+	python("sterna_companions.py", {}, 15000, function(res)
 		store.companionsLoading = false
 		local okj, data = pcall(tern.json.decode, res.stdout)
 		local list = if res.status == 0 and okj and type(data) == "table" then val(data.companions) else nil
 		if type(list) ~= "table" then
-			tern.log.warn("codexbar: companions failed", firstLine(res.stderr))
+			tern.log.warn("sterna: companions failed", firstLine(res.stderr))
 			-- Rows from an earlier read keep their benefit but no longer claim a status.
 			for _, row in SETTINGS_ROWS do
 				if row.benefit then
@@ -4934,7 +4941,7 @@ function prefs.noteDetected(data: any, spawned: number)
 end
 
 -- The update check ----------------------------------------------------------
--- codexbar_update.py check answers whether GitHub has a newer release and how this
+-- sterna_update.py check answers whether GitHub has a newer release and how this
 -- checkout gets there; its cache keeps every poller to one request a day.
 
 -- The About row the footer's segment opens on: Update, or Version when the plan left
@@ -4956,7 +4963,7 @@ function prefs.checkUpdate()
 		return
 	end
 	store.updateLoading = true
-	python("codexbar_update.py", { "check" }, 90000, function(res)
+	python("sterna_update.py", { "check" }, 90000, function(res)
 		store.updateLoading = false
 		if not setting("updateCheck") then -- turned off meanwhile: this check wrote the cache again
 			pcall(tern.fs.remove, STATE_DIR .. "/update_check.json")
@@ -4968,7 +4975,7 @@ function prefs.checkUpdate()
 		else
 			store.updateError = if res.timed_out then "it took over 90 seconds"
 				elseif firstLine(res.stderr) ~= "" then firstLine(res.stderr) else "exit " .. res.status
-			tern.log.warn("codexbar: update check failed", store.updateError)
+			tern.log.warn("sterna: update check failed", store.updateError)
 		end
 		prefs.updateRows()
 		renderAll()
@@ -4980,7 +4987,7 @@ end
 function prefs.updateRows()
 	if store.version == nil then
 		local ok, text = pcall(tern.fs.read, tern.plugin.dir .. "/plugin.toml", 65536)
-		-- The manifest's top table only, as codexbar_update.py reads it.
+		-- The manifest's top table only, as sterna_update.py reads it.
 		local top = if ok then string.match("\n" .. text, "^(.-)\n%s*%[") or ("\n" .. text) else ""
 		store.version = string.match(top, '\nversion%s*=%s*"([^"\n]*)"') or ""
 	end
@@ -4990,7 +4997,7 @@ function prefs.updateRows()
 	local possible, command = val(plan.possible) == true, str(plan.command)
 	local version, apply, notes = SETTINGS_BY_ID["update.version"], SETTINGS_BY_ID["update.apply"], SETTINGS_BY_ID["update.notes"]
 	local current = if u and str(u.current) ~= "" then str(u.current) else store.version :: string
-	version.label = if current ~= "" then "CodexBar AgentView " .. current else "CodexBar AgentView"
+	version.label = if current ~= "" then "Sterna " .. current else "Sterna"
 	version.hint = if not setting("updateCheck") then "The update check is off: General › Updates."
 		elseif newer then newer .. " is available."
 		elseif u and str(u.error) ~= "" then str(u.error)
@@ -5008,7 +5015,7 @@ function prefs.updateRows()
 		elseif possible then "Moves this checkout to v" .. (newer or "") .. " with git, then reloads the plugin. Local changes are never stashed or discarded."
 		else str(plan.reason) .. " Copy the command to run it yourself."
 	notes.hidden = not newer
-	notes.url = if u and string.sub(str(u.url), 1, 19) == "https://github.com/" then str(u.url) else "https://github.com/materemias/codexbar-agentview/releases"
+	notes.url = if u and string.sub(str(u.url), 1, 19) == "https://github.com/" then str(u.url) else "https://github.com/materemias/sterna/releases"
 	notes.hint = notes.url
 end
 
@@ -5030,7 +5037,7 @@ function prefs.applyUpdate(s: Settings)
 	end
 	store.updateApplying = true
 	prefs.updateRows()
-	python("codexbar_update.py", { "update", "--apply" }, 120000, function(res)
+	python("sterna_update.py", { "update", "--apply" }, 120000, function(res)
 		store.updateApplying = false
 		local okj, data = pcall(tern.json.decode, res.stdout)
 		data = if okj and type(data) == "table" then data else {}
@@ -5041,7 +5048,7 @@ function prefs.applyUpdate(s: Settings)
 				s.cx:copy(str(data.command))
 				why ..= " The command to run instead is copied."
 			end
-			s.cx:toast("error", "CodexBar AgentView: update failed", why)
+			s.cx:toast("error", "Sterna: update failed", why)
 			prefs.checkUpdate() -- the checkout changed since the plan: show the current one
 			prefs.updateRows()
 			renderAll()
@@ -5050,11 +5057,11 @@ function prefs.applyUpdate(s: Settings)
 		-- Tern reloads a plugin whose manifest changed, as the release's version did, within about
 		-- 0.4 s; that reload ends this VM and this timer with it. Without one, reload here.
 		tern.timer(3000, function()
-			python("codexbar_update.py", { "reload" }, 60000, function(r)
+			python("sterna_update.py", { "reload" }, 60000, function(r)
 				if r.status ~= 0 then
 					local okr, answer = pcall(tern.json.decode, r.stdout)
 					local why = if okr and type(answer) == "table" and str(answer.error) ~= "" then str(answer.error) else firstLine(r.stderr)
-					s.cx:toast("error", "CodexBar AgentView: updated, but the reload failed", why .. " Run tern plugin reload codexbar-agentview.")
+					s.cx:toast("error", "Sterna: updated, but the reload failed", why .. " Run tern plugin reload sterna.")
 				end
 			end)
 		end)
@@ -5078,17 +5085,34 @@ end
 -- In the dashboard's layer Tern draws the dialog as it draws omp's settings: a sheet,
 -- or a window over the pane, as Tern's own settings say.
 function prefs.layer(s: Settings): Node
+	local cli = if type(store.usage) == "table" then str(store.usage.cliVersion) else ""
+	SETTINGS_BY_ID["about.upstream"].hint = (if cli ~= "" then "codexbar " .. cli .. " · " else "")
+		.. "https://github.com/steipete/CodexBar"
 	local sections = settingsSections(s)
 	local editing = s.editing
+	-- The logo heads the About page: a section with no rows draws only the child placed after it.
+	local logo = nil
+	if s.page == "about" and not string.find(s.query, "%S") then
+		if s.logo == nil then
+			-- Read once, the first time the dialog shows About; false when it can't be.
+			local ok, png = pcall(tern.fs.read, tern.plugin.dir .. "/../contents/icons/sterna.png", 1024 * 1024)
+			local okb, blob = pcall(function() return s.cx:blob(png, "image/png") end)
+			s.logo = if ok and okb then blob else false
+		end
+		if s.logo then
+			table.insert(sections, 1, { id = "about.logo", page = "about", rows = {} })
+			logo = { ui.node("image", { key = "logo", blob = s.logo, alt = "Sterna leads the flock home", w = 160, h = 160, slot = "section:about.logo" }) }
+		end
+	end
 	return ui.col({ ui.node("prefs", {
-		key = "settings", title = "CodexBar AgentView Settings", pages = SETTINGS_PAGES, page = s.page,
+		key = "settings", title = "Sterna Settings", pages = SETTINGS_PAGES, page = s.page,
 		-- Native controls consume their clicks; search and whitespace reach this action.
 		actions = { click = "search_focus" },
 		lead = SETTINGS_LEADS[s.page],
 		sections = sections, query = s.query, focus = s.focus,
 		cursor = if s.searching then prefsCursor(s.query, s.cursor) else nil,
 		editing = if editing then { row = editing.row, draft = editing.draft, cursor = prefsCursor(editing.draft, editing.cursor) } else nil,
-	}) })
+	}, logo) })
 end
 
 function prefs.key(s: Settings, k: Key): boolean
@@ -5228,7 +5252,7 @@ store.loadMenu = function()
 		local detail = if okj and type(data) == "table" then str(data.error) else ""
 		detail = if detail ~= "" then detail else firstLine(res.stderr)
 		tern.kv.set("waitingMenu", { error = if detail ~= "" then detail else "exit " .. res.status })
-		tern.log.warn("codexbar: waiting menu failed", detail)
+		tern.log.warn("sterna: waiting menu failed", detail)
 		store.menuRetryAt = os.clock() + 60
 	end)
 end
@@ -5241,6 +5265,13 @@ store.updateTimer = function()
 end
 prefs.updateRows()
 tern.timer(0, store.updateTimer)
+
+-- Tern loads a link under its manifest's id whatever the link's name: rename one made before the rename.
+python("sterna_update.py", { "relink" }, 60000, function(res)
+	if res.status ~= 0 then
+		tern.log.warn("sterna: relink failed", firstLine(res.stdout) .. firstLine(res.stderr))
+	end
+end)
 
 -- An `update --apply` that outlived the VM that started it: Tern's reload for the new manifest
 -- came before its answer, which arrives here instead of the callback, so its toast does too.

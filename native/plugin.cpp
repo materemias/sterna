@@ -3,7 +3,7 @@
 #include <QQmlExtensionPlugin>
 #include <qqml.h>
 
-class CodexBarProcessPlugin : public QQmlExtensionPlugin
+class SternaProcessPlugin : public QQmlExtensionPlugin
 {
     Q_OBJECT
     Q_PLUGIN_METADATA(IID QQmlExtensionInterface_iid)

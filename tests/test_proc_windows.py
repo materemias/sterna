@@ -77,10 +77,10 @@ class WindowsProcessTests(unittest.TestCase):
 
     def test_child_argv_folder_environment_parent_and_start(self) -> None:
         # The late variable outgrows the block the process started with.
-        code = "import os, sys; os.environ['AGENTVIEW_LATE'] = 'x' * 9000; print('ready', flush=True); sys.stdin.readline()"
+        code = "import os, sys; os.environ['STERNA_LATE'] = 'x' * 9000; print('ready', flush=True); sys.stdin.readline()"
         args = ["-u", "-c", code, "two words", 'quote"d', "back\\slash\\", "--resume", "session-id", ""]
         with tempfile.TemporaryDirectory() as directory:
-            env = dict(os.environ, AGENTVIEW_TEST_MARKER="owned-child \u00e9", TERN_PANE="12345")
+            env = dict(os.environ, STERNA_TEST_MARKER="owned-child \u00e9", TERN_PANE="12345")
             before = int(time.time() * 1000)
             child = self.start([sys.executable, *args], cwd=directory, env=env)
             self.assertEqual(child.stdout.readline().strip(), b"ready")
@@ -90,12 +90,12 @@ class WindowsProcessTests(unittest.TestCase):
             self.assertEqual(argv[1:], args)
             self.assertTrue(same_path(proc.cwd_of(child.pid), directory))
             self.assertFalse(proc.cwd_of(child.pid).endswith("\\"))
-            self.assertEqual(proc.environ_value(child.pid, "AGENTVIEW_TEST_MARKER"), "owned-child \u00e9")
+            self.assertEqual(proc.environ_value(child.pid, "STERNA_TEST_MARKER"), "owned-child \u00e9")
             # Windows names are case-insensitive.
             self.assertEqual(proc.environ_value(child.pid, "tern_pane"), "12345")
             self.assertEqual(proc.environ_value(child.pid, "TERN_PAN"), "")
             self.assertEqual(proc.environ_value(child.pid, "MISSING"), "")
-            self.assertEqual(proc.environ_value(child.pid, "AGENTVIEW_LATE"), "x" * 9000)
+            self.assertEqual(proc.environ_value(child.pid, "STERNA_LATE"), "x" * 9000)
             self.assertEqual(proc.ppid_of(child.pid), os.getpid())
             self.assertGreaterEqual(proc.start_ms(child.pid), before - 1000)
             self.assertLessEqual(proc.start_ms(child.pid), after)
@@ -158,7 +158,7 @@ class WindowsProcessTests(unittest.TestCase):
         self.assertEqual(proc.boot_id(), proc.boot_id())
 
     def test_agents_list_a_tern_pane_process_without_a_tern_ancestor(self) -> None:
-        agents = load("codexbar_agents")
+        agents = load("sterna_agents")
         code = "import sys; print('ready', flush=True); sys.stdin.readline()"
         child = self.start([sys.executable, "-c", code], env=dict(os.environ, TERN_PANE="7"))
         self.assertEqual(child.stdout.readline().strip(), b"ready")
@@ -174,7 +174,7 @@ class WindowsProcessTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_agents_name_a_node_hosted_agent_by_its_package(self) -> None:
-        agents = load("codexbar_agents")
+        agents = load("sterna_agents")
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         cli = root / "node_modules" / "@anthropic-ai" / "claude-code" / "cli.js"
         cli.parent.mkdir(parents=True)

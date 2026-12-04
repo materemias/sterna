@@ -9,9 +9,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-SCRIPT_PATH = Path(__file__).resolve().parents[1] / "contents" / "scripts" / "codexbar_companions.py"
+SCRIPT_PATH = Path(__file__).resolve().parents[1] / "contents" / "scripts" / "sterna_companions.py"
 sys.path.insert(0, str(SCRIPT_PATH.parent))
-SPEC = importlib.util.spec_from_file_location("codexbar_companions", SCRIPT_PATH)
+SPEC = importlib.util.spec_from_file_location("sterna_companions", SCRIPT_PATH)
 assert SPEC is not None and SPEC.loader is not None
 companions = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(companions)

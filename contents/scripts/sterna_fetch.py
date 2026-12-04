@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CodexBar AgentView data fetcher.
+"""Sterna data fetcher.
 
 Reads every provider omp serves from one `omp usage --json` run, and runs
 `codexbar usage --json --provider <id> [--source <s>]` for the rest and for
@@ -8,10 +8,10 @@ parallel and merged into a single JSON document on stdout. The QML widget
 calls this once per polling tick. `--usage-source codexbar` skips omp.
 
 Usage:
-  codexbar_fetch.py --cli-path PATH [--exclude-providers typesafe]
-  codexbar_fetch.py --cli-path PATH --exclude-providers typesafe --cache-only
-  codexbar_fetch.py --cli-path PATH --exclude-providers typesafe --min-interval 60
-  codexbar_fetch.py --cli-path PATH --providers codex,claude --cache-only
+  sterna_fetch.py --cli-path PATH [--exclude-providers typesafe]
+  sterna_fetch.py --cli-path PATH --exclude-providers typesafe --cache-only
+  sterna_fetch.py --cli-path PATH --exclude-providers typesafe --min-interval 60
+  sterna_fetch.py --cli-path PATH --providers codex,claude --cache-only
 
 Without --providers it queries every detected provider that
 --exclude-providers does not name. A provider is detected when it has a
@@ -2416,7 +2416,7 @@ def _http_worker() -> int:
     """Private HTTP worker: request on stdin, bounded body on stdout."""
     try:
         request_data = json.load(sys.stdin)
-        headers = {"User-Agent": "codexbar-agentview", "Accept": "application/json"}
+        headers = {"User-Agent": "sterna", "Accept": "application/json"}
         headers.update(request_data.get("headers") or {})
         request = urllib.request.Request(request_data["url"], headers=headers)
         with urllib.request.urlopen(

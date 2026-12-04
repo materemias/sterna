@@ -95,8 +95,8 @@ def reply_preview(text: str) -> str:
 
 @functools.cache
 def _omp_stretch_installed() -> bool:
-    import codexbar_companions  # Imported here, so only a reply with braces pays for it.
-    return codexbar_companions.omp_stretch_installed()
+    import sterna_companions  # Imported here, so only a reply with braces pays for it.
+    return sterna_companions.omp_stretch_installed()
 
 
 def _draw(parts: list) -> str:

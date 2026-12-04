@@ -320,7 +320,7 @@ ColumnLayout {
         if (index < 0) return
         var a = flatAgents[index]
         if (a && a.sessionId) {
-            Qt.openUrlExternally("codexbar-agentview://focus/" + encodeURIComponent(a.sessionId))
+            Qt.openUrlExternally("sterna://focus/" + encodeURIComponent(a.sessionId))
         }
     }
 
@@ -877,7 +877,7 @@ ColumnLayout {
                 acceptedButtons: Qt.LeftButton
                 onClicked: {
                     if (!rowItem.record.sessionId) return
-                    Qt.openUrlExternally("codexbar-agentview://focus/"
+                    Qt.openUrlExternally("sterna://focus/"
                         + encodeURIComponent(rowItem.record.sessionId))
                 }
             }

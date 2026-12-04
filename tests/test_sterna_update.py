@@ -13,14 +13,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-SCRIPT_PATH = Path(__file__).resolve().parents[1] / "contents" / "scripts" / "codexbar_update.py"
+SCRIPT_PATH = Path(__file__).resolve().parents[1] / "contents" / "scripts" / "sterna_update.py"
 sys.path.insert(0, str(SCRIPT_PATH.parent))
-SPEC = importlib.util.spec_from_file_location("codexbar_update", SCRIPT_PATH)
+SPEC = importlib.util.spec_from_file_location("sterna_update", SCRIPT_PATH)
 assert SPEC is not None and SPEC.loader is not None
 update = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(update)
 
-RELEASE = {"tag_name": "v1.1.0", "html_url": "https://github.com/materemias/codexbar-agentview/releases/tag/v1.1.0"}
+RELEASE = {"tag_name": "v1.1.0", "html_url": "https://github.com/materemias/sterna/releases/tag/v1.1.0"}
 
 
 class Scratch(unittest.TestCase):
@@ -40,7 +40,7 @@ class Scratch(unittest.TestCase):
         patch = mock.patch.dict(os.environ, env)
         patch.start()
         self.addCleanup(patch.stop)
-        self.state = self.root / "state" / "codexbar-agentview"
+        self.state = self.root / "state" / "sterna"
 
 
 class VersionTests(Scratch):
@@ -101,7 +101,7 @@ class VersionTests(Scratch):
         no_proxy.start()
         self.addCleanup(no_proxy.stop)
         self.assertEqual(update.fetch_latest(url)["latest"], "1.1.0")
-        self.assertEqual(seen["User-Agent"], "codexbar-agentview")
+        self.assertEqual(seen["User-Agent"], "sterna")
         self.assertEqual(seen["Accept"], "application/vnd.github+json")
         self.assertLessEqual(set(seen), {"Host", "User-Agent", "Accept", "Accept-Encoding", "Connection"})
         # GitHub answered: no "couldn't reach" for a missing release or a rate limit.
@@ -198,7 +198,7 @@ class UpdateTests(Scratch):
     @staticmethod
     def manifest(folder: Path, version: str) -> None:
         (folder / "tern").mkdir(parents=True, exist_ok=True)
-        (folder / "tern" / "plugin.toml").write_text(f'id = "codexbar-agentview"\nversion = "{version}"\n')
+        (folder / "tern" / "plugin.toml").write_text(f'id = "sterna"\nversion = "{version}"\n')
 
     def plan(self) -> dict:
         return update.status(checkout=self.clone)["update"]
@@ -276,6 +276,95 @@ class UpdateTests(Scratch):
         self.assertEqual((found["newer"], found["update"]["possible"]), (False, False))
         code, answer = self.apply()
         self.assertEqual((code, answer["error"]), (1, "1.0.0 is the latest release."))
+
+
+FAKE_TERN = '''import json, os, re, sys
+from pathlib import Path
+plugins = Path(os.environ["FAKE_TERN_PLUGINS"])
+with open(plugins.parent / "calls.jsonl", "a") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\\n")
+verb, *rest = sys.argv[2:]
+if verb == "dir":
+    print(plugins)
+elif verb == "link":
+    found = re.search(r'^id = "([^"]+)"', Path(rest[0], "plugin.toml").read_text(), re.M)
+    (plugins / f"{found[1]}.path").write_text(rest[0] + "\\n")
+elif verb == "unlink":
+    link = plugins / f"{rest[0]}.path"
+    if not link.exists():
+        sys.exit(f"tern plugin: no plugin {rest[0]} in {plugins}")
+    link.unlink()
+'''
+
+
+class RelinkTests(Scratch):
+    """A Tern plugins directory and a fake `tern` that links, unlinks and logs its calls."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.plugins = self.root / "config" / "plugins"
+        self.plugins.mkdir(parents=True)
+        self.checkout = self.root / "checkout"
+        UpdateTests.manifest(self.checkout, "1.1.0")
+        if os.name == "nt":
+            script = self.root / "fake_tern.py"
+            script.write_text(FAKE_TERN)
+            fake = self.root / "tern.cmd"
+            fake.write_text(f'@"{sys.executable}" "{script}" %*\n')
+        else:
+            fake = self.root / "tern"
+            fake.write_text(f"#!{sys.executable}\n" + FAKE_TERN)
+            fake.chmod(0o755)
+        for patch in (mock.patch.dict(os.environ, {"FAKE_TERN_PLUGINS": str(self.plugins)}),
+                      mock.patch("sterna_agents.tern_bin", return_value=str(fake))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def calls(self) -> list[str]:
+        log = self.root / "config" / "calls.jsonl"
+        return [json.loads(line)[1] for line in log.read_text().splitlines()] if log.exists() else []
+
+    def links(self) -> list[str]:
+        return sorted(path.name for path in self.plugins.iterdir())
+
+    def test_a_former_link_to_this_checkout_becomes_sternas(self) -> None:
+        (self.plugins / "codexbar-agentview.path").write_text(f"{self.checkout / 'tern'}\n")
+        self.assertEqual(update.relink(self.checkout), (0, {"ok": True, "relinked": True, "widgets": 0}))
+        self.assertEqual(self.links(), ["sterna.path"])
+        self.assertEqual(Path((self.plugins / "sterna.path").read_text().strip()), self.checkout / "tern")
+        # A rename, never `tern plugin link` beside the old link: that loads the plugin twice.
+        self.assertEqual(self.calls(), ["dir"])
+
+    def test_other_links_stay(self) -> None:
+        self.assertEqual(update.relink(self.checkout), (0, {"ok": True, "relinked": False, "widgets": 0}))
+        (self.plugins / "codexbar-agentview.path").write_text(f"{self.root / 'other' / 'tern'}\n")
+        self.assertEqual(update.relink(self.checkout), (0, {"ok": True, "relinked": False, "widgets": 0}))
+        self.assertEqual(self.links(), ["codexbar-agentview.path"])
+        self.assertEqual(self.calls(), ["dir", "dir"])
+
+    def test_an_existing_sterna_link_stays_and_the_former_goes(self) -> None:
+        (self.plugins / "codexbar-agentview.path").write_text(f"{self.checkout / 'tern'}\n")
+        (self.plugins / "sterna.path").write_text(f"{self.checkout / 'tern'}\n")
+        self.assertEqual(update.relink(self.checkout), (0, {"ok": True, "relinked": True, "widgets": 0}))
+        self.assertEqual(self.links(), ["sterna.path"])
+
+    def test_a_sterna_link_to_another_checkout_keeps_both(self) -> None:
+        (self.plugins / "codexbar-agentview.path").write_text(f"{self.checkout / 'tern'}\n")
+        (self.plugins / "sterna.path").write_text(f"{self.root / 'other' / 'tern'}\n")
+        code, answer = update.relink(self.checkout)
+        self.assertEqual((code, answer["ok"]), (1, False))
+        self.assertEqual(self.links(), ["codexbar-agentview.path", "sterna.path"])
+
+    def test_widget_bar_entries_follow_the_new_id(self) -> None:
+        settings = self.root / "config" / "settings.json"
+        settings.write_text(
+            '{\n  "widgets": [\n    {\n      "id": "codexbar-agentview/claude",\n      "style": "bar"\n    },\n'
+            '    {"id": "codexbar-agentview-fork/x"},\n    {"id": "clock/time", "note": "codexbar-agentview/"}\n  ]\n}\n')
+        self.assertEqual(update.relink(self.checkout), (0, {"ok": True, "relinked": False, "widgets": 1}))
+        # Only the former plugin's widget ids change; formatting and every other value stay.
+        self.assertEqual(settings.read_text(), (
+            '{\n  "widgets": [\n    {\n      "id": "sterna/claude",\n      "style": "bar"\n    },\n'
+            '    {"id": "codexbar-agentview-fork/x"},\n    {"id": "clock/time", "note": "codexbar-agentview/"}\n  ]\n}\n'))
 
 
 class CommandLineTests(Scratch):

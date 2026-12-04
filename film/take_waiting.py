@@ -16,7 +16,7 @@ types, calls the `waitingfor` tool as an agent would, and answers the prompts wa
 `gh` serves the pull request and a fake `billing-migrate` the migration, so nothing reaches the
 network. Time skips ("an hour later") move the sessions' records into the past under the CLI's lock.
 
-    uv run film/take_waiting.py [WORK]   (default /tmp/codexbar-agentview-film-waiting)
+    uv run film/take_waiting.py [WORK]   (default /tmp/sterna-film-waiting)
     uv run film/compose.py waiting [WORK]
 
 Needs Tern, omp and a Wayland session (headless-gui keeps the window off your desktop).
@@ -40,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import take_tern as base  # noqa: E402
 
 OMP = shutil.which("omp")
-CLI = [base.PYTHON, str(base.SCRIPTS / "codexbar_waiting.py")]
+CLI = [base.PYTHON, str(base.SCRIPTS / "sterna_waiting.py")]
 ISO = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d")
 
 
@@ -228,7 +228,7 @@ class WaitingTake(base.Take):
 
         self.omp_home = self.home / ".omp/agent"
         (self.omp_home / "extensions").mkdir(parents=True)
-        (self.omp_home / "extensions/codexbar-waitingfor.ts").symlink_to(base.REPO / "omp-extension/waitingfor.ts")
+        (self.omp_home / "extensions/sterna-waitingfor.ts").symlink_to(base.REPO / "omp-extension/waitingfor.ts")
         # Past omp's first-run setup; tools run without asking, as most people set them.
         (self.omp_home / "config.yml").write_text("setupVersion: 3\ntools:\n  approvalMode: yolo\n")
         # Every Anthropic model goes to the scripted stand-in.
@@ -751,4 +751,4 @@ class WaitingTake(base.Take):
 
 
 if __name__ == "__main__":
-    WaitingTake(Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp/codexbar-agentview-film-waiting").resolve()).run()
+    WaitingTake(Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp/sterna-film-waiting").resolve()).run()

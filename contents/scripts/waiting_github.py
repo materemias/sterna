@@ -1,4 +1,4 @@
-"""Pull request conditions for codexbar_waiting.py, read with the gh CLI.
+"""Pull request conditions for sterna_waiting.py, read with the gh CLI.
 
 poll() answers one question per wait: did the PR reach `until`, and what
 happened since the last poll. It follows tstack's pr-wait: one GraphQL query per

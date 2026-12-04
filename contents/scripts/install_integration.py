@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Set up CodexBar AgentView's Linux Plasma integration and its omp extension.
+"""Set up Sterna's Linux Plasma integration and its omp extension.
 
 Hookless — the widget itself runs the aggregator every poll tick. This
 script handles the bits the widget can't:
 
   * QML XHR env: drops env files so plasmashell gets QML_XHR_ALLOW_FILE_READ=1
     on every login, no matter how it's restarted.
-  * codexbar-agentview:// URL scheme: registers a desktop entry so the
-    widget's click-to-focus action can launch codexbar_focus.py.
+  * sterna:// URL scheme: registers a desktop entry so the
+    widget's click-to-focus action can launch sterna_focus.py.
   * Legacy identity cleanup: removes the codexbar:// handler and
-    codexbar-xhr env files earlier versions installed.
+    sterna-xhr env files earlier versions installed.
   * omp extension: symlinks omp-extension/waitingfor.ts into omp's
     extensions directory (on Windows, where a symlink needs extra rights, a
     one-line loader file that imports it). This part also runs on macOS and
@@ -42,8 +42,8 @@ import state_paths
 # ---------------------------------------------------------------------------
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-AGGREGATOR_PATH = SCRIPT_DIR / "codexbar_agents.py"
-FOCUS_SCRIPT_PATH = SCRIPT_DIR / "codexbar_focus.py"
+AGGREGATOR_PATH = SCRIPT_DIR / "sterna_agents.py"
+FOCUS_SCRIPT_PATH = SCRIPT_DIR / "sterna_focus.py"
 
 
 def _xdg_dir(variable: str, default: str) -> Path:
@@ -57,12 +57,12 @@ DATA_DIR = _xdg_dir("XDG_DATA_HOME", ".local/share")
 
 # Sourced by plasmashell at session start (KDE-specific path).
 PLASMA_ENV_DIR = CONFIG_DIR / "plasma-workspace" / "env"
-PLASMA_ENV_FILE = PLASMA_ENV_DIR / "codexbar-agentview-xhr.sh"
+PLASMA_ENV_FILE = PLASMA_ENV_DIR / "sterna-xhr.sh"
 PLASMA_ENV_CONTENTS = (
     "#!/bin/sh\n"
-    "# Installed by CodexBar AgentView. Enables file:// XHR reads in plasmashell\n"
-    "# so the widget can read agents.json from ~/.local/state/codexbar-agentview\n"
-    "# (or $XDG_STATE_HOME/codexbar-agentview) directly.\n"
+    "# Installed by Sterna. Enables file:// XHR reads in plasmashell\n"
+    "# so the widget can read agents.json from ~/.local/state/sterna\n"
+    "# (or $XDG_STATE_HOME/sterna) directly.\n"
     "export QML_XHR_ALLOW_FILE_READ=1\n"
 )
 
@@ -71,32 +71,41 @@ PLASMA_ENV_CONTENTS = (
 # or `plasmashell --replace` from an existing terminal that the plasma-
 # workspace/env script doesn't reach.
 SYSTEMD_ENV_DIR = CONFIG_DIR / "environment.d"
-SYSTEMD_ENV_FILE = SYSTEMD_ENV_DIR / "codexbar-agentview-xhr.conf"
+SYSTEMD_ENV_FILE = SYSTEMD_ENV_DIR / "sterna-xhr.conf"
 SYSTEMD_ENV_CONTENTS = (
-    "# Installed by CodexBar AgentView. Keeps QML_XHR_ALLOW_FILE_READ in the\n"
+    "# Installed by Sterna. Keeps QML_XHR_ALLOW_FILE_READ in the\n"
     "# systemd-user environment so plasmashell picks it up no matter how\n"
     "# it's launched, letting the widget read agents.json from\n"
-    "# ~/.local/state/codexbar-agentview (or $XDG_STATE_HOME/codexbar-agentview).\n"
+    "# ~/.local/state/sterna (or $XDG_STATE_HOME/sterna).\n"
     "QML_XHR_ALLOW_FILE_READ=1\n"
 )
 
 # URL handler for the focus-on-click action.
 DESKTOP_DIR = DATA_DIR / "applications"
-DESKTOP_FILE = DESKTOP_DIR / "codexbar-agentview-focus.desktop"
+DESKTOP_FILE = DESKTOP_DIR / "sterna-focus.desktop"
 MIMEAPPS_FILE = CONFIG_DIR / "mimeapps.list"
-SCHEME = "codexbar-agentview"
+SCHEME = "sterna"
 SCHEME_KEY = f"x-scheme-handler/{SCHEME}"
 
-# Legacy: names used before the CodexBar AgentView rename.
-LEGACY_DESKTOP_FILE = DESKTOP_DIR / "org.codexbar.focus.desktop"
-LEGACY_SCHEME_KEY = "x-scheme-handler/codexbar"
-LEGACY_ENV_FILES = (PLASMA_ENV_DIR / "codexbar-xhr.sh", SYSTEMD_ENV_DIR / "codexbar-xhr.conf")
+# Legacy: names used as CodexBar and as CodexBar AgentView, before the Sterna rename.
+LEGACY_DESKTOP_FILES = (DESKTOP_DIR / "org.codexbar.focus.desktop", DESKTOP_DIR / "codexbar-agentview-focus.desktop")
+LEGACY_SCHEME_KEYS = ("x-scheme-handler/codexbar", "x-scheme-handler/codexbar-agentview")
+LEGACY_ENV_FILES = tuple(
+    directory / f"{name}-xhr.{suffix}"
+    for name in ("codexbar", "codexbar-agentview")
+    for directory, suffix in ((PLASMA_ENV_DIR, "sh"), (SYSTEMD_ENV_DIR, "conf"))
+)
 
 # Symlinked into omp's extensions directory from a checkout or applet package;
 # on Windows a loader file (OMP_LOADER_MARKER, then re-exports of its file URL).
 OMP_EXTENSION_SOURCE = SCRIPT_DIR.parents[1] / "omp-extension" / "waitingfor.ts"
-OMP_EXTENSION_NAME = "codexbar-waitingfor.ts"
-OMP_LOADER_MARKER = "// codexbar-agentview: loads its omp extension from the checkout (a Windows symlink needs extra rights).\n"
+OMP_EXTENSION_NAME = "sterna-waitingfor.ts"
+OMP_LOADER_MARKER = "// sterna: loads its omp extension from the checkout (a Windows symlink needs extra rights).\n"
+# Its name and loader before the Sterna rename: omp would load both copies.
+FORMER_OMP_EXTENSION_NAME = "codexbar-waitingfor.ts"
+FORMER_OMP_LOADER_MARKER = (
+    "// codexbar-agentview: loads its omp extension from the checkout (a Windows symlink needs extra rights).\n"
+)
 DEFAULT_OMP_AGENT_DIR = Path.home() / ".omp" / "agent"
 
 
@@ -175,7 +184,7 @@ def install_focus_url_handler() -> str:
         pass
     desktop_contents = (
         "[Desktop Entry]\n"
-        "Name=CodexBar AgentView Focus Agent\n"
+        "Name=Sterna Focus Agent\n"
         f"Exec={_desktop_exec_arg(FOCUS_SCRIPT_PATH)} %u\n"
         "Type=Application\n"
         "NoDisplay=true\n"
@@ -245,18 +254,20 @@ def _drop_mimeapps_key(scheme: str) -> bool:
 
 
 def remove_legacy_identity() -> str:
-    """Earlier versions registered codexbar:// and installed codexbar-xhr env
-    files. Remove them so a stale handler never answers old links."""
+    """Earlier versions registered codexbar:// and codexbar-agentview:// and
+    installed their own XHR env files. Remove them so a stale handler never
+    answers old links."""
     removed: list[str] = []
-    for f in (LEGACY_DESKTOP_FILE, *LEGACY_ENV_FILES):
+    for f in (*LEGACY_DESKTOP_FILES, *LEGACY_ENV_FILES):
         if f.is_file():
             try:
                 f.unlink()
                 removed.append(f.name)
             except OSError:
                 pass
-    if _drop_mimeapps_key(LEGACY_SCHEME_KEY):
-        removed.append("codexbar://")
+    for key in LEGACY_SCHEME_KEYS:
+        if _drop_mimeapps_key(key):
+            removed.append(key.removeprefix("x-scheme-handler/") + "://")
     return "removed legacy " + ", ".join(removed) if removed else ""
 
 
@@ -315,7 +326,7 @@ def _systemctl(*args: str) -> tuple[int, str]:
 # ---------------------------------------------------------------------------
 
 def omp_agent_dir() -> Path:
-    # omp itself reads PI_CODING_AGENT_DIR; codexbar_waiting.py checks the same order.
+    # omp itself reads PI_CODING_AGENT_DIR; sterna_waiting.py checks the same order.
     agent_dir = os.environ.get("PI_CODING_AGENT_DIR") or os.environ.get("OMP_AGENT_DIR")
     return Path(agent_dir) if agent_dir else DEFAULT_OMP_AGENT_DIR
 
@@ -340,7 +351,8 @@ def _omp_extension_target(link: Path) -> Path | None:
         except (OSError, UnicodeDecodeError):
             return None
         loader = re.fullmatch(
-            re.escape(OMP_LOADER_MARKER) + r'export \* from ("file:[^"\n]*");\nexport \{ default \} from \1;\n', text,
+            "(?:" + re.escape(OMP_LOADER_MARKER) + "|" + re.escape(FORMER_OMP_LOADER_MARKER) + ")"
+            + r'export \* from ("file:[^"\n]*");\nexport \{ default \} from \1;\n', text,
         )
         if loader is None:
             return None
@@ -365,6 +377,21 @@ def _omp_extension_current(link: Path) -> bool:
     return _omp_extension_destination(link) == OMP_EXTENSION_SOURCE
 
 
+def _remove_former_omp_extension() -> str:
+    """The extension's entry under its pre-rename name, when it is ours."""
+    former = omp_agent_dir() / "extensions" / FORMER_OMP_EXTENSION_NAME
+    if _omp_extension_target(former) is None:
+        return ""
+    try:
+        former.unlink()
+    except FileNotFoundError:
+        return ""
+    except OSError as exc:
+        # omp would load the extension under both names.
+        raise RuntimeError(f"can't remove {former}: {exc}") from exc
+    return f"; removed {former}"
+
+
 def install_omp_extension() -> str:
     if not OMP_EXTENSION_SOURCE.is_file():
         raise RuntimeError("not in this copy; use a complete checkout or applet package")
@@ -372,7 +399,7 @@ def install_omp_extension() -> str:
     if (link.exists() or link.is_symlink()) and _omp_extension_target(link) is None:
         raise RuntimeError(f"{link} exists and isn't ours; left alone")
     if _omp_extension_current(link):
-        return "omp extension: already current"
+        return "omp extension: already current" + _remove_former_omp_extension()
     # The name ends outside .ts, so a starting omp can't discover it half-made.
     temporary = link.with_name(f"{link.name}.{os.getpid()}.tmp")
     try:
@@ -385,20 +412,21 @@ def install_omp_extension() -> str:
         state_paths.replace(temporary, link)
     except OSError as exc:
         raise RuntimeError(f"can't link {link}: {exc}") from exc
-    return f"omp extension: linked {link}"
+    return f"omp extension: linked {link}" + _remove_former_omp_extension()
 
 
 def remove_omp_extension() -> str:
     link = _omp_extension_link()
+    former = _remove_former_omp_extension()
     if not link.exists() and not link.is_symlink():
-        return "omp extension: removed nothing"
+        return "omp extension: removed nothing" + former
     if _omp_extension_target(link) is None:
-        return f"omp extension: left {link}, it isn't ours"
+        return f"omp extension: left {link}, it isn't ours" + former
     try:
         link.unlink()
     except OSError as exc:
-        return f"omp extension: can't remove {link}: {exc}"
-    return f"omp extension: removed {link}"
+        return f"omp extension: can't remove {link}: {exc}" + former
+    return f"omp extension: removed {link}" + former
 
 
 def _omp_extension_status() -> str:

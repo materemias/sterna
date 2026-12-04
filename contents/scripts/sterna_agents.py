@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""CodexBar agent state aggregator.
+"""Sterna agent state aggregator.
 
 Polls running Claude / Codex / OpenCode / pi / omp processes and writes the
 aggregate state to agents.json in the state directory (state_paths.STATE_DIR,
-~/.local/state/codexbar-agentview by default). The plasmoid widget reads that
+~/.local/state/sterna by default). The plasmoid widget reads that
 file on its own poll cycle (XHR).
 
 Needs no hooks: all state is derived from on-disk session files each
@@ -16,11 +16,11 @@ process keeps open:
 Windows lists no process's open files, and lists only agents in Tern panes
 (TERN_PANE in their environment). There codex and omp sessions come from
 argv, the session folders by cwd and start time, and for omp the pane its
-CodexBar extension reports in waiting.json; what stays unknown is untracked.
+Sterna extension reports in waiting.json; what stays unknown is untracked.
 
 Usage:
-  codexbar_agents.py                  one-shot, prints aggregate to stdout
-  codexbar_agents.py --once           one-shot, writes agents.json
+  sterna_agents.py                  one-shot, prints aggregate to stdout
+  sterna_agents.py --once           one-shot, writes agents.json
 """
 from __future__ import annotations
 
@@ -73,7 +73,7 @@ _MAC_APP_HOSTS = {
     "kitty.app": ("kitty", "", "kitty"),
 }
 
-# Hosts whose history rows codexbar_focus.py --launch can reopen.
+# Hosts whose history rows sterna_focus.py --launch can reopen.
 LAUNCH_HOSTS = {"kitty", "tern"}
 
 # argv[1] verbs that mean a background service rather than an interactive
@@ -344,7 +344,7 @@ def _parent_walk_for_host(
 ) -> tuple[str, list[int]]:
     """Walk up the proc tree from start_pid; return (host_name,
     ancestor_chain) where the chain runs [start_pid, ..., host_pid]. The
-    chain mirrors codexbar_focus._ancestor_pids and lets the popup match the
+    chain mirrors sterna_focus._ancestor_pids and lets the popup match the
     session to its KWin window by any pid in the family. Returns ("", [])
     if no known terminal emulator found. `windows` caches the Tern and T3
     window scans across the calls of one sweep."""
@@ -1343,7 +1343,7 @@ def _resume_arg(pid: int, flag: str) -> str:
 
 def _shell_resume_arg(pid: int, program: str, flag: str) -> str:
     """pi overwrites its process title, which hides its flags. When a shell
-    ran it through `-c`, as CodexBar's Launch does, they are still in that
+    ran it through `-c`, as Sterna's Launch does, they are still in that
     shell's command string: the last `program` command there names them."""
     argv = _argv_of(_ppid_of(pid))
     script = next(
@@ -1409,11 +1409,11 @@ def _extension_reports(path: str, _mtime_ns: int, _size: int) -> tuple[tuple[str
 
 
 def _extension_session(pid: int) -> str:
-    """The session omp's CodexBar extension last reported from process `pid`,
+    """The session omp's Sterna extension last reported from process `pid`,
     else from the Tern pane it runs in, or "".
 
     The extension reports the session omp writes with its pid and TERN_PANE
-    to codexbar_waiting.py, which keeps the newest session per pid and per
+    to sterna_waiting.py, which keeps the newest session per pid and per
     pane in waiting.json. An extension from before the pid report names only
     the pane. A report from before the process started came from an earlier
     one with that pid or in that pane; reports carry whole seconds."""
@@ -2506,7 +2506,7 @@ def _live_omp_sessions() -> tuple[set[str], set[str]]:
     omp closes its transcript between writes, and argv names only the
     session it started in: `/resume` switches without changing it. Its own
     log names each session it works in, so every session there counts as
-    held, along with the one argv resumes and the one its CodexBar extension
+    held, along with the one argv resumes and the one its Sterna extension
     reports for it, which a fresh session's log may not name yet.
     Background omp (workers, rpc) counts only by those: its workers run in a
     session's folder without being one."""
@@ -2629,7 +2629,7 @@ _BACKFILL_SOURCES = {
 
 def _backfill_history(payload: dict) -> None:
     """Add sessions that ended while no sweep watched them, or before
-    CodexBar AgentView ran, from each provider's own prompt history.
+    Sterna ran, from each provider's own prompt history.
 
     A session qualifies while its transcript and folder exist and no
     process runs it. Rows already in history win. Candidates rank by
@@ -3116,7 +3116,7 @@ def main(argv: list[str]) -> int:
             return 0
     except _NewerWriter as newer:
         sys.stderr.write(
-            f"codexbar_agents: agents.json comes from a newer CodexBar AgentView "
+            f"sterna_agents: agents.json comes from a newer Sterna "
             f"(revision {newer.revision}, this copy {WRITER_REVISION}): update this one\n"
         )
         return 3

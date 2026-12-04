@@ -26,10 +26,10 @@ SCRIPT_PATH = (
     Path(__file__).resolve().parents[1]
     / "contents"
     / "scripts"
-    / "codexbar_waiting.py"
+    / "sterna_waiting.py"
 )
 sys.path.insert(0, str(SCRIPT_PATH.parent))
-SPEC = importlib.util.spec_from_file_location("codexbar_waiting", SCRIPT_PATH)
+SPEC = importlib.util.spec_from_file_location("sterna_waiting", SCRIPT_PATH)
 assert SPEC is not None and SPEC.loader is not None
 waiting = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(waiting)
@@ -121,7 +121,7 @@ class Case(unittest.TestCase):
         patch = mock.patch.dict(os.environ, self.env)
         patch.start()
         self.addCleanup(patch.stop)
-        self.state_dir = self.root / "state" / "codexbar-agentview"
+        self.state_dir = self.root / "state" / "sterna"
         self.state_dir.mkdir(parents=True)
         self.clock = T0
         clock = mock.patch.object(waiting, "_now", lambda: self.clock)
@@ -2511,7 +2511,7 @@ class ConcurrencyTests(Case):
         program = (
             "import contextlib, importlib.util, io, os, sys\n"
             "sys.path.insert(0, os.path.dirname(sys.argv[1]))\n"
-            "spec = importlib.util.spec_from_file_location('codexbar_waiting', sys.argv[1])\n"
+            "spec = importlib.util.spec_from_file_location('sterna_waiting', sys.argv[1])\n"
             "cli = importlib.util.module_from_spec(spec)\n"
             "spec.loader.exec_module(cli)\n"
             "for i in range(int(sys.argv[3])):\n"
@@ -2852,8 +2852,8 @@ class ClosedSessionTests(Case):
         self.assertIn("running", self.run_cli("resume", "--session", SID, expect=2)["error"])
 
     def test_resume_text_matches_the_one_launch_checks_against(self) -> None:
-        path = SCRIPT_PATH.with_name("codexbar_agents.py")
-        spec = importlib.util.spec_from_file_location("codexbar_agents_for_resume", path)
+        path = SCRIPT_PATH.with_name("sterna_agents.py")
+        spec = importlib.util.spec_from_file_location("sterna_agents_for_resume", path)
         agents = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(agents)
         for cwd in ("/w/a b", ""):
@@ -6237,7 +6237,7 @@ class AncestorDaemonTests(unittest.TestCase):
     def test_only_the_tern_daemon_counts_not_the_window_app(self) -> None:
         self.process(80, 1, "tern", "/opt/tern/tern", "daemon", "--socket", "/run/t.sock")
         self.process(90, 80, "tern", "/opt/tern/tern")  # the window app
-        self.process(100, 90, "python3", "python3", "codexbar_waiting.py")
+        self.process(100, 90, "python3", "python3", "sterna_waiting.py")
         self.assertEqual(waiting._daemon_above(100, self.proc), "80-8000")
 
     def test_a_window_outside_the_daemon_names_none(self) -> None:
@@ -6794,7 +6794,7 @@ def scratch_omp(**env: str):
         (root / "omp").mkdir()
         yield root, {
             "XDG_STATE_HOME": str(root / "state"), "OMP_AGENT_DIR": str(root / "omp"), "PI_CODING_AGENT_DIR": "",
-            "STATE_FILE": str(root / "state" / "codexbar-agentview" / "waiting.json"), "TERN_PANE": "", **env,
+            "STATE_FILE": str(root / "state" / "sterna" / "waiting.json"), "TERN_PANE": "", **env,
         }
 
 
@@ -7264,7 +7264,7 @@ class ExtensionMenuCloseTests(unittest.TestCase):
         self.assertEqual((answer["shutdown"], answer["left"]), (False, 1), answer)
 
 
-# Stands in for codexbar_waiting.py where a copy of the extension looks for it: answers as the snooze
+# Stands in for sterna_waiting.py where a copy of the extension looks for it: answers as the snooze
 # contract says, then logs the argv to CLI_LOG. FAKE_CLOSE: the session's close verdict before the
 # snooze, FAKE_SAVED_CLOSE after it (else safe); FAKE_WAITS: its open waits; FAKE_HIDDEN/FAKE_FALLBACK:
 # what an add or snooze did to hide it (else what --hide asked for).
@@ -7531,7 +7531,7 @@ process.exit(0);
 class ExtensionToolParkTests(unittest.TestCase):
     def parked(self, pane: str, listed: int | None = 52) -> dict:
         with scratch_omp(TERN_PANE=pane) as (root, env):
-            state = root / "state" / "codexbar-agentview"
+            state = root / "state" / "sterna"
             state.mkdir(parents=True)
             (state / "agents.json").write_text(json.dumps({"bootId": "", "history": [], "agents": [{
                 "sessionId": SID, "provider": "omp", "cwd": str(root), "state": "idle", "ternPane": listed,

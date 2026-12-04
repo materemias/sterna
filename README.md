@@ -1,4 +1,8 @@
-# CodexBar AgentView
+<p align="center">
+  <img src="docs/sterna.png" alt="Sterna leads the flock home: an ink-wash tern leading three small terns washed in green, red and grey" width="320">
+</p>
+
+# Sterna
 
 A [Tern](https://stencil.so/tern) extension for working with coding agents. It
 lists every Claude Code, Codex, OpenCode, pi and omp session you have running
@@ -13,7 +17,9 @@ terminals. See [KDE Plasma widget](docs/plasma.md).
 It started as a Linux port of the macOS
 [CodexBar](https://github.com/steipete/CodexBar) menu-bar app, and its
 `codexbar` CLI still serves part of the usage data. It is an independent
-project, not an official CodexBar module.
+project, not an official CodexBar module. Until version 2.0 it was called
+CodexBar AgentView (`codexbar-agentview`); *Sterna* is the Latin name of the
+tern genus.
 
 [What it does](#what-it-does) · [Tern extension](#tern-extension) ·
 [Works well with](#works-well-with) · [Install](#install) ·
@@ -131,7 +137,7 @@ focused pane's set-aside status stays in the **Plugin segments** widget.
 
 The dashboard opens to the right of your rightmost pane and closes when you
 focus anything else, putting the layout back as it was. Palette commands
-`CodexBar AgentView: Agents`, `Usage`, `Waiting`, `History`, `Settings`,
+`Sterna: Agents`, `Usage`, `Waiting`, `History`, `Settings`,
 `Set aside…` and `Install omp extension` cover what the
 keys do not. Settings, also at the right of the dashboard's status bar,
 opens over the dashboard as a dialog in the style of Tern's and omp's own
@@ -142,17 +148,17 @@ Plasma-only.
 ## Works well with
 
 These are separate projects for omp and Tern, and none needs setup on
-AgentView's side. Settings → **About**, in Tern and in the Plasma widget, shows
+Sterna's side. Settings → **About**, in Tern and in the Plasma widget, shows
 which of them this machine has installed, with a link to each one's install
 steps or, once installed, its project page.
 
 - **[tern-awui](https://github.com/materemias/tern-awui).** A web app on your
   phone or in a browser for the omp sessions running in Tern, over Tailscale.
-  It shows AgentView's Waiting list: snooze a session, mark it seen or stop a
+  It shows Sterna's Waiting list: snooze a session, mark it seen or stop a
   wait from the phone, and get a push notification when one is back on you.
   See its [Install](https://github.com/materemias/tern-awui#install) section.
 - **[omp-stretch](https://github.com/materemias/omp-stretch).** omp's replies
-  arrive as their gist, and a click opens the detail in place. AgentView's
+  arrive as their gist, and a click opens the detail in place. Sterna's
   peeks and the reply excerpt of a finished wait show that gist too, not the
   raw `{{…|…}}` markup.
 
@@ -202,12 +208,12 @@ Paste this prompt into an agent (omp, Claude Code, Codex, …) running on the
 machine where Tern runs:
 
 ```text
-Install CodexBar AgentView (https://github.com/materemias/codexbar-agentview) on this machine.
+Install Sterna (https://github.com/materemias/sterna) on this machine.
 
 1. Read its README, especially Requirements and Install.
 2. Check the requirements for what I use (Tern, omp, KDE Plasma) and tell me what is
    missing instead of working around it.
-3. Clone it to ~/code/codexbar-agentview (ask me if I want a different place). The
+3. Clone it to ~/code/sterna (ask me if I want a different place). The
    Tern extension runs from the checkout, so it stays there.
 4. From the checkout, run `tern plugin link tern`. Ask me which widgets I want before
    changing Tern's widget bar: `tern ctl widgets set` replaces the whole bar.
@@ -226,8 +232,8 @@ Then ask whether I also want tern-awui, omp-stretch or omp-compact
 Clone the repository and link the extension:
 
 ```sh
-git clone https://github.com/materemias/codexbar-agentview
-cd codexbar-agentview
+git clone https://github.com/materemias/sterna
+cd sterna
 tern plugin link tern
 ```
 
@@ -235,7 +241,7 @@ Keep the checkout in place while the extension is linked; it runs its helpers
 from there.
 
 Then place its widgets: palette › **Edit widgets…**, or for example
-`tern ctl widgets set codexbar-agentview/claude@ring codexbar-agentview/codex@ring codexbar-agentview/agents codexbar-agentview/on-me spacer status`
+`tern ctl widgets set sterna/claude@ring sterna/codex@ring sterna/agents sterna/on-me spacer status`
 from a Tern pane, which replaces the whole bar.
 
 On macOS:
@@ -252,7 +258,7 @@ On Windows:
 - Install Tern and Python 3.10+ from python.org (the `py` launcher), then
   link as above. Tern and the omp extension start the helpers with `py -3`,
   else `python`; the Microsoft Store `python3` alias is never used.
-- State lives in `%LOCALAPPDATA%\codexbar-agentview`.
+- State lives in `%LOCALAPPDATA%\sterna`.
 - Agents lists only sessions running in Tern panes. omp sessions are matched
   exactly once the omp extension reports them, Claude Code through its session
   file; a new Codex session shows but isn't matched exactly.
@@ -266,7 +272,7 @@ On Windows:
 
 The extension gives omp the `/wait` command and the `waitingfor` agent tool,
 draws the row above the composer and delivers wait prompts. Run the Tern
-palette command `CodexBar AgentView: Install omp extension`, or from the
+palette command `Sterna: Install omp extension`, or from the
 checkout:
 
 ```sh
@@ -274,7 +280,7 @@ python3 contents/scripts/install_integration.py --omp-extension
 ```
 
 The Plasma package includes the omp extension. The installer links
-`~/.omp/agent/extensions/codexbar-waitingfor.ts` (under
+`~/.omp/agent/extensions/sterna-waitingfor.ts` (under
 `$PI_CODING_AGENT_DIR` or `$OMP_AGENT_DIR` when set) to the installed package
 or checkout it runs from; on Windows, where a link needs Developer Mode, it
 writes a one-line loader file there instead. Keep that source in place. omp
@@ -321,7 +327,7 @@ keys by place: anywhere in Tern, in omp, and on the Waiting tab.
 ## Settings
 
 Each interface keeps its own settings. Right-click the widget → **Configure
-CodexBar AgentView**, or run `CodexBar AgentView: Settings` in Tern. Usage
+Sterna**, or run `Sterna: Settings` in Tern. Usage
 warnings are on by default and waiting-for-input alerts off.
 
 ## Update
@@ -356,30 +362,43 @@ tern plugin reload
 Plasma widget: see [KDE Plasma widget › Update](docs/plasma.md#update).
 
 <details>
-<summary>Upgrading from codexbar-kde</summary>
+<summary>Upgrading from CodexBar AgentView</summary>
 
-The widget ID, Tern plugin ID and URL handler changed with the rename.
-Sessions, history and the usage cache move to
-`~/.local/state/codexbar-agentview/` the first time a helper runs;
-`~/.codexbar/config.json` stays.
+The project, the Tern plugin ID, the Plasma widget ID, the URL handler and the
+helper scripts are named Sterna now. Sessions, history, waits and the usage
+cache move from `~/.local/state/codexbar-agentview/` to `~/.local/state/sterna/`
+the first time a helper runs, and the old path stays as a link to the new one;
+`~/.codexbar/config.json` stays where it is.
 
-Relink the Tern extension; it copies its old settings on first start:
+A linked checkout relinks itself: after `git pull` (or the in-app update),
+Tern loads the plugin as `sterna`, which renames its link, moves your widget
+bar entries to the new ID and copies the old settings on first start. The
+dashboard pane you updated from shows "Shell exited"; close it and reopen the
+dashboard with `Ctrl+Alt+U`. Reinstall the omp extension, which replaces its old
+`codexbar-waitingfor.ts` entry, and `/restart` long-running omp sessions:
 
 ```sh
 git pull
-tern plugin unlink codexbar
-tern plugin link tern
+python3 contents/scripts/install_integration.py --omp-extension
+```
+
+An installed copy (`tern plugin install`) can't update itself across the
+rename; replace it, or both copies run:
+
+```sh
+tern plugin remove codexbar-agentview
+tern plugin install github.com/materemias/sterna/tern
 ```
 
 For the Plasma widget, see
-[Upgrading from codexbar-kde](docs/plasma.md#upgrading-from-codexbar-kde).
+[Upgrading from CodexBar AgentView](docs/plasma.md#upgrading-from-codexbar-agentview).
 
 </details>
 
 ## Uninstall
 
 ```sh
-tern plugin unlink codexbar-agentview
+tern plugin unlink sterna
 python3 contents/scripts/install_integration.py --omp-extension --uninstall
 ```
 
@@ -387,7 +406,7 @@ For the Plasma widget, see [KDE Plasma widget › Uninstall](docs/plasma.md#unin
 
 ## Development
 
-Build and test with `cmake -S . -B build -DCODEXBAR_BUILD_TESTS=ON`,
+Build and test with `cmake -S . -B build -DSTERNA_BUILD_TESTS=ON`,
 `cmake --build build` and `ctest --test-dir build`, and run the Python tests
 with `python tests/run.py` (parallel, slowest tests first; `-j N` sets the
 workers, `--durations N` lists the slowest, names narrow it). Re-render the films with

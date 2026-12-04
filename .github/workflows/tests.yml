@@ -21,7 +21,7 @@ jobs:
         run: luau-compile --null tern/host.luau tern/window.luau
       - name: Build native package
         run: |
-          cmake -S . -B build -DCODEXBAR_BUILD_TESTS=ON
+          cmake -S . -B build -DSTERNA_BUILD_TESTS=ON
           cmake --build build
       - name: Native tests
         run: ctest --test-dir build --output-on-failure

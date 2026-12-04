@@ -1,26 +1,26 @@
--- Window half of the CodexBar AgentView plugin: widget bar widgets and status segments, palette commands,
+-- Window half of the Sterna plugin: widget bar widgets and status segments, palette commands,
 -- and the pane you came from, which the dashboard marks with a ring.
 --
 -- The host half publishes `summary` (widget bar and status data) through
 -- `tern.kv`; this half answers with `goto` (switch a dashboard tab, or open its
--- settings dialog) and `focus` (the last focused pane that is not a CodexBar
--- AgentView block).
+-- settings dialog) and `focus` (the last focused pane that is not a Sterna
+-- block).
 --
 -- For sessions set aside it adds the set-aside command, which on an omp pane asks
 -- the omp extension to open its menu and elsewhere shows Tern's own picker, and
--- the session card, also opened from `codexbar-agentview://card/<id>` links. It
+-- the session card, also opened from `sterna://card/<id>` links. It
 -- carries out `waitingActions`: one leader window shows the toasts and reopens
 -- closed sessions a prompt waits for, and each pane's action falls to the window
 -- holding that pane, as windows don't share panes. So do its agent and pane
 -- events and tab colors. `waitingPoke` makes the host tick after a CLI call
--- from here; `codexbar-agentview://request`, from the host, makes this half
+-- from here; `sterna://request`, from the host, makes this half
 -- take `waitingRequest` up without waiting for the poll.
 --
 -- `tern.kv` and `tern.process` belong to the machine each half runs on: a window
 -- attached to a remote host runs this half on its own machine, beside another
 -- daemon. Layout work therefore goes through the window API only.
 
-local KIND = "codexbar-agentview.dashboard"
+local KIND = "sterna.dashboard"
 local CANVAS_KIND = "tern.canvas"
 local SCRIPTS = tern.plugin.dir .. "/../contents/scripts"
 local WINDOWS = tern.runtime.os == "windows"
@@ -124,7 +124,7 @@ local function attemptRestore(cx: WindowCx, o: Popup)
 		ok, err = cx.layout:restore(o.snap)
 	end
 	if not ok then
-		tern.log.info("codexbar: layout not restored", err)
+		tern.log.info("sterna: layout not restored", err)
 	end
 	restoreFinished(cx)
 end
@@ -234,8 +234,8 @@ local function placementActive(cx: WindowCx, o: Popup): boolean
 end
 
 local function placementFailed(cx: WindowCx, o: Popup, err: string)
-	tern.log.warn("codexbar: cannot place dashboard", err)
-	cx:toast("error", "Could not place CodexBar AgentView dashboard", err)
+	tern.log.warn("sterna: cannot place dashboard", err)
+	cx:toast("error", "Could not place Sterna dashboard", err)
 	closePane(cx, o.pane)
 end
 
@@ -247,7 +247,7 @@ local function placeDashboard(cx: WindowCx, o: Popup)
 		return
 	end
 	if tern.now() >= o.deadline then
-		placementFailed(cx, o, "Timed out placing the CodexBar AgentView dashboard")
+		placementFailed(cx, o, "Timed out placing the Sterna dashboard")
 		return
 	end
 	local function again()
@@ -278,13 +278,13 @@ local function placeDashboard(cx: WindowCx, o: Popup)
 	-- Moving only this leaf preserves the rest of the tree. A repeated target
 	-- cannot progress; new targets are bounded by the tile count.
 	if o.targets[target] or o.moves >= layout.tiles - 1 then
-		placementFailed(cx, o, "CodexBar AgentView dashboard placement did not progress")
+		placementFailed(cx, o, "Sterna dashboard placement did not progress")
 		return
 	end
 	o.targets[target] = true
 	o.moves += 1
 	if not cx.layout:move(o.pane, target, "right") then
-		placementFailed(cx, o, "Could not move the CodexBar AgentView dashboard")
+		placementFailed(cx, o, "Could not move the Sterna dashboard")
 		return
 	end
 	o.equalized = false
@@ -347,25 +347,25 @@ local function openSettings(cx: WindowCx)
 	end
 end
 
-tern.command({ id = "agents", title = "CodexBar AgentView: Agents", icon = "users", keys = { "ctrl+alt+a" }, run = function(cx)
+tern.command({ id = "agents", title = "Sterna: Agents", icon = "users", keys = { "ctrl+alt+a" }, run = function(cx)
 	toggle(cx, "agents")
 end })
-tern.command({ id = "waiting", title = "CodexBar AgentView: Waiting", icon = "clock", keys = { "ctrl+alt+w" }, run = function(cx)
+tern.command({ id = "waiting", title = "Sterna: Waiting", icon = "clock", keys = { "ctrl+alt+w" }, run = function(cx)
 	toggle(cx, "waiting")
 end })
-tern.command({ id = "usage", title = "CodexBar AgentView: Usage", icon = "gauge", keys = { "ctrl+alt+u" }, run = function(cx)
+tern.command({ id = "usage", title = "Sterna: Usage", icon = "gauge", keys = { "ctrl+alt+u" }, run = function(cx)
 	-- With usage tracking off the dashboard has no Usage tab: say so rather than open another.
 	local s = tern.kv.get("summary")
 	if type(s) == "table" and s.usageOff == true then
-		cx:toast("info", "CodexBar AgentView: usage tracking is off", "Turn it on in Settings › General.")
+		cx:toast("info", "Sterna: usage tracking is off", "Turn it on in Settings › General.")
 		return
 	end
 	toggle(cx, "usage")
 end })
-tern.command({ id = "history", title = "CodexBar AgentView: History", icon = "history", keys = { "ctrl+alt+h" }, run = function(cx)
+tern.command({ id = "history", title = "Sterna: History", icon = "history", keys = { "ctrl+alt+h" }, run = function(cx)
 	toggle(cx, "history")
 end })
-tern.command({ id = "settings", title = "CodexBar AgentView: Settings", icon = "sliders", run = function(cx)
+tern.command({ id = "settings", title = "Sterna: Settings", icon = "sliders", run = function(cx)
 	openSettings(cx)
 end })
 
@@ -415,7 +415,7 @@ tern.chrome.status(function(pane)
 	return { {
 		text = here.text,
 		tone = if tones then tones.status elseif here.on_me then "warn" else "muted",
-		command = "plugin.codexbar-agentview.session_card",
+		command = "plugin.sterna.session_card",
 	} }
 end)
 
@@ -447,7 +447,7 @@ for _, spec in USAGE_WIDGETS do
 			if type(u) ~= "table" then
 				return nil
 			end
-			return { text = lead .. u.text, tone = u.tone, title = u.title, value = u.value, series = u.series, command = "plugin.codexbar-agentview.usage" }
+			return { text = lead .. u.text, tone = u.tone, title = u.title, value = u.value, series = u.series, command = "plugin.sterna.usage" }
 		end,
 	})
 end
@@ -471,7 +471,7 @@ tern.chrome.widget("agents", {
 		return {
 			text = table.concat(parts, " · "),
 			tone = if (c.blocked or 0) > 0 then "error" elseif (c.working or 0) > 0 then "ok" else "muted",
-			command = "plugin.codexbar-agentview.agents",
+			command = "plugin.sterna.agents",
 		}
 	end,
 })
@@ -488,7 +488,7 @@ tern.chrome.widget("on-me", {
 		end
 		local health = waitingHealth()
 		-- The count stays as is; the tooltip says when the waits may be out of date.
-		return { text = n .. " on me", tone = "warn", title = if health then health.text else nil, command = "plugin.codexbar-agentview.waiting" }
+		return { text = n .. " on me", tone = "warn", title = if health then health.text else nil, command = "plugin.sterna.waiting" }
 	end,
 })
 
@@ -502,7 +502,7 @@ tern.chrome.widget("restore", {
 		if n == 0 then
 			return nil
 		end
-		return { text = n .. " to restore", tone = "warn", command = "plugin.codexbar-agentview.history" }
+		return { text = n .. " to restore", tone = "warn", command = "plugin.sterna.history" }
 	end,
 })
 
@@ -634,7 +634,7 @@ end
 
 -- One read-only CLI call; `done` gets the answer, or nil and the error.
 local function waitingRead(args: { string }, done: (any, string?, WindowCx?) -> ())
-	python("codexbar_waiting.py", args, function(res, cx)
+	python("sterna_waiting.py", args, function(res, cx)
 		local okj, data = pcall(tern.json.decode, res.stdout)
 		if res.status == 0 and okj and type(data) == "table" and data.ok == true then
 			done(data, nil, cx)
@@ -656,9 +656,9 @@ local function waitingCli(args: { string }, done: (any, string?, WindowCx?) -> (
 end
 
 local function waitingFailed(what: string, err: string?, cx: WindowCx?)
-	tern.log.warn("codexbar: " .. what .. " failed", err)
+	tern.log.warn("sterna: " .. what .. " failed", err)
 	if cx then
-		cx:toast("error", "CodexBar AgentView: " .. what .. " failed", err)
+		cx:toast("error", "Sterna: " .. what .. " failed", err)
 	end
 end
 
@@ -901,7 +901,7 @@ local function cardBanner(r: any, now: number): Node?
 	if #open > 0 then
 		table.insert(lines, ui.text({ ui.span("Still waiting for ", "muted"), clipped(table.concat(open, "  ·  "), 160) }))
 	end
-	return ui.node("row", { role = "codexbar.banner", tone = tones.card }, { ui.lines(lines) })
+	return ui.node("row", { role = "sterna.banner", tone = tones.card }, { ui.lines(lines) })
 end
 
 -- Why a PR is on the card: the session waits on it, created it, or only mentioned it.
@@ -922,7 +922,7 @@ local function prRow(pr: any): Node
 	if PR_CHECKS_TONE[pr.checks] then
 		table.insert(kids, ui.badge("checks " .. pr.checks, PR_CHECKS_TONE[pr.checks]))
 	end
-	return ui.node("row", { wrap = true, gap = "sm", role = "codexbar.pr" }, kids)
+	return ui.node("row", { wrap = true, gap = "sm", role = "sterna.pr" }, kids)
 end
 
 -- "16:00" today, else "Nov 6, 16:00"; the Waiting tab in the host half writes times the same.
@@ -1031,7 +1031,7 @@ local function cardView(cx: WindowCx, pane: number, r: any, reading: boolean): N
 		end
 	end
 	if #onYou > 0 then
-		table.insert(kids, ui.node("row", { role = "codexbar.banner", tone = "warning" }, { cardSection("On you", onYou) }))
+		table.insert(kids, ui.node("row", { role = "sterna.banner", tone = "warning" }, { cardSection("On you", onYou) }))
 	else
 		local banner = cardBanner(r, now)
 		if banner then
@@ -1180,7 +1180,7 @@ local function openCard(cx: WindowCx, pane: number, known: string?, focus: boole
 	-- A pane record stays what the pane shows: a session started there later has none of its waits.
 	local session = if record then record.session_id else (known or paneSession(pane))
 	if not record and not session then
-		cx:toast("info", "CodexBar AgentView: this pane has no session card")
+		cx:toast("info", "Sterna: this pane has no session card")
 		return
 	end
 	local shown = record or {}
@@ -1329,7 +1329,7 @@ local function refreshCards(cx: WindowCx)
 				end
 				showCard(cx2 :: WindowCx, canvas, owner, data.card, false)
 			else
-				tern.log.warn("codexbar: session card refresh failed", err)
+				tern.log.warn("sterna: session card refresh failed", err)
 			end
 		end)
 	end
@@ -1377,14 +1377,14 @@ end
 local function toggleCard(cx: WindowCx)
 	local pane = focusedTarget(cx)
 	if not pane then
-		cx:toast("info", "CodexBar AgentView: no pane to show a card for")
+		cx:toast("info", "Sterna: no pane to show a card for")
 		return
 	end
 	toggleCardOn(cx, pane)
 end
 
 -- Tern's preset takes Ctrl+Alt+Shift+B (browser PiP); the omp extension's details panel shares this chord outside Tern.
-tern.command({ id = "session_card", title = "CodexBar AgentView: Session card", icon = "message", keys = { "ctrl+alt+i" }, run = toggleCard })
+tern.command({ id = "session_card", title = "Sterna: Session card", icon = "message", keys = { "ctrl+alt+i" }, run = toggleCard })
 
 tern.on("canvas_action", function(ev: CanvasAction, cx: WindowCx): boolean?
 	local pane = cardOwner(ev.about)
@@ -1493,7 +1493,7 @@ local function resumeSession(cx: WindowCx, a: any): (string, string?, boolean)
 		end
 	end
 	if want and not named then
-		tern.log.info("codexbar: no Tern session named " .. tostring(want) .. " to resume in")
+		tern.log.info("sterna: no Tern session named " .. tostring(want) .. " to resume in")
 	end
 	local cwd = val(a.cwd)
 	local pane, held = launchTab(cx, command, if type(cwd) == "string" and cwd ~= "" then cwd else nil, { focus = false })
@@ -1509,7 +1509,7 @@ local function resumeSession(cx: WindowCx, a: any): (string, string?, boolean)
 			return cx.layout:move_to_new_tab(pane :: number, session, { focus = false })
 		end)
 		if not (ok and moved) then
-			tern.log.warn("codexbar: the resumed session stays in this Tern session", if ok then err else moved)
+			tern.log.warn("sterna: the resumed session stays in this Tern session", if ok then err else moved)
 		end
 	end
 	return "done", nil, true
@@ -1542,7 +1542,7 @@ local function carryOut(cx: WindowCx, a: any, info: PaneInfo?): (string, string?
 		-- Back in the current tab at worst: it came back, so a failed move is only logged.
 		local tab, moveErr = cx.layout:move_to_new_tab(info.pane, nil, { focus = false })
 		if not tab then
-			tern.log.warn("codexbar: the pane back from a snooze stays in the current tab", moveErr)
+			tern.log.warn("sterna: the pane back from a snooze stays in the current tab", moveErr)
 		end
 		return "done"
 	elseif a.type == "close_pane" then
@@ -1592,20 +1592,20 @@ local function reserveSession(session: string, cwd: any, done: (number, string, 
 	if type(cwd) == "string" and cwd ~= "" then
 		table.insert(args, cwd)
 	end
-	python("codexbar_focus.py", args, function(res, cx)
+	python("sterna_focus.py", args, function(res, cx)
 		-- The reservation's token, its last line; an older helper prints none.
 		local token = if res.status == 0 then string.match(res.stdout, "([^\n]*%S)%s*$") else nil
 		local function release()
 			if token then
-				python("codexbar_focus.py", { "--tern", "--release", "omp", session, trim(token) }, function(r)
+				python("sterna_focus.py", { "--tern", "--release", "omp", session, trim(token) }, function(r)
 					if r.status ~= 0 then
-						tern.log.warn("codexbar: session reservation not released", firstLine(r.stderr))
+						tern.log.warn("sterna: session reservation not released", firstLine(r.stderr))
 					end
 				end)
 				token = nil
 			end
 		end
-		done(res.status, (string.gsub(firstLine(res.stderr), "^codexbar_focus: ", "")), cx, release)
+		done(res.status, (string.gsub(firstLine(res.stderr), "^sterna_focus: ", "")), cx, release)
 	end)
 end
 
@@ -1637,7 +1637,7 @@ end
 -- (`since`). A plugin reload loses the helper's answer, and the reservation it
 -- may have taken refuses the next one with 5 for a minute, as if the session
 -- ran. A mark older than `python`'s 30 s timeout plus that minute
--- (codexbar_focus.py's SESSION_START_RESERVATION_SECONDS) lost its answer, and
+-- (sterna_focus.py's SESSION_START_RESERVATION_SECONDS) lost its answer, and
 -- the resume starts over.
 local RESERVE_LOST_S = 30 + 60 + 5
 -- Retries end RESERVE_BLOCKED_S after the first refusal, within the CLI's
@@ -1796,7 +1796,7 @@ local function runActions(cx: WindowCx, leader: boolean)
 				if not data then
 					sent.tries += 1
 					sent.retryAt = os.clock() + math.min(60, 5 * 2 ^ (sent.tries - 1))
-					tern.log.warn("codexbar: ack failed", id, err)
+					tern.log.warn("sterna: ack failed", id, err)
 				end
 			end)
 		end
@@ -2271,7 +2271,7 @@ local function paneItems(): ({ PickItem }?, string?)
 			local command = if type(it.command) == "string" and it.command ~= "" then it.command .. " · " else ""
 			table.insert(items, { label = tostring(it.label), detail = command .. detail, flow = it.id })
 		elseif forPane then
-			tern.log.warn("codexbar: waiting_menu.json item has no Tern flow", tostring(it.id))
+			tern.log.warn("sterna: waiting_menu.json item has no Tern flow", tostring(it.id))
 		end
 	end
 	return items, nil
@@ -2304,7 +2304,7 @@ end
 local function setAside(cx: WindowCx)
 	local pane, info = focusedTarget(cx)
 	if not pane or not info then
-		cx:toast("info", "CodexBar AgentView: no pane to set aside")
+		cx:toast("info", "Sterna: no pane to set aside")
 		return
 	end
 	local extension = paneExtension(pane)
@@ -2318,10 +2318,10 @@ local function setAside(cx: WindowCx)
 	end
 	local items, err = paneItems()
 	if not items and not err then
-		cx:toast("info", "CodexBar AgentView: the wait menu is still loading")
+		cx:toast("info", "Sterna: the wait menu is still loading")
 		return
 	elseif not items or #items == 0 then
-		cx:toast("error", "CodexBar AgentView: no wait menu", err or "waiting_menu.json lists nothing for panes")
+		cx:toast("error", "Sterna: no wait menu", err or "waiting_menu.json lists nothing for panes")
 		return
 	end
 	local t = setAsideTarget(pane, info)
@@ -2331,9 +2331,9 @@ local function setAside(cx: WindowCx)
 end
 
 -- Not Ctrl+Shift+W: Tern's preset closes the pane with it, and a preset's chord stays the preset's.
-tern.command({ id = "set_aside", title = "CodexBar AgentView: Set aside…", icon = "clock", keys = { "ctrl+alt+b" }, run = setAside })
+tern.command({ id = "set_aside", title = "Sterna: Set aside…", icon = "clock", keys = { "ctrl+alt+b" }, run = setAside })
 
-tern.command({ id = "install_omp_extension", title = "CodexBar AgentView: Install omp extension", icon = "puzzle", run = function(_cx)
+tern.command({ id = "install_omp_extension", title = "Sterna: Install omp extension", icon = "puzzle", run = function(_cx)
 	python("install_integration.py", { "--omp-extension" }, function(res, cx)
 		if not cx then
 			return
@@ -2341,7 +2341,7 @@ tern.command({ id = "install_omp_extension", title = "CodexBar AgentView: Instal
 		if res.status == 0 then
 			cx:toast("success", "omp extension installed", "omp sessions load it when they start")
 		else
-			cx:toast("error", "CodexBar AgentView: installing the omp extension failed", firstLine(res.stderr))
+			cx:toast("error", "Sterna: installing the omp extension failed", firstLine(res.stderr))
 		end
 	end)
 end })
@@ -2451,7 +2451,7 @@ local function waitingRequest(cx: WindowCx)
 			local function open(cx3: WindowCx): boolean
 				local pane, held = launchTab(cx3, tostring(request.command), request.cwd)
 				if held then
-					cx3:toast("info", "CodexBar AgentView: that session is opening already")
+					cx3:toast("info", "Sterna: that session is opening already")
 				elseif not pane then
 					waitingFailed("resume", "Tern opened no tab", cx3)
 				end
@@ -2465,7 +2465,7 @@ local function waitingRequest(cx: WindowCx)
 			-- and the same retries while an omp in its folder hasn't named its session.
 			local session = request.session :: string
 			if launchingSessions[session] then
-				cx2:toast("info", "CodexBar AgentView: that session is opening already")
+				cx2:toast("info", "Sterna: that session is opening already")
 				return
 			end
 			launchingSessions[session] = true
@@ -2476,7 +2476,7 @@ local function waitingRequest(cx: WindowCx)
 					if status == 11 and cx3 and age < RESERVE_BLOCKED_S then
 						if not told then
 							told = true
-							cx3:toast("info", "CodexBar AgentView: waiting for the omp in that folder to name its session",
+							cx3:toast("info", "Sterna: waiting for the omp in that folder to name its session",
 								string.format("Resume tries again for %d minutes", RESERVE_BLOCKED_S // 60))
 						end
 						tern.timer(RESERVE_RETRY_S * 1000, function()
@@ -2492,7 +2492,7 @@ local function waitingRequest(cx: WindowCx)
 							release()
 						end
 					elseif status == 5 then
-						cx3:toast("info", "CodexBar AgentView: that session is running or opening already")
+						cx3:toast("info", "Sterna: that session is running or opening already")
 					else
 						waitingFailed("resume", why, cx3)
 					end
@@ -2510,7 +2510,7 @@ local function waitingRequest(cx: WindowCx)
 					if focusError then
 						waitingFailed("focus", focusError, cx3)
 					else
-						cx3:toast("info", "CodexBar AgentView: no window shows that pane")
+						cx3:toast("info", "Sterna: no window shows that pane")
 					end
 				end
 			end)
@@ -2542,19 +2542,21 @@ local function waitingRequest(cx: WindowCx)
 	end)
 end
 
--- omp's status row links `codexbar-agentview://card/<session id>` inside Tern;
+-- omp's status row links `sterna://card/<session id>` inside Tern;
 -- the row is drawn in that session's own pane, the one clicked. The host half
--- opens `codexbar-agentview://request` after it publishes `waitingRequest`: the
+-- opens `sterna://request` after it publishes `waitingRequest`: the
 -- one way it can reach this half without waiting for the poll.
 tern.route.link(function(link: LinkRequest, cx: WindowCx): RouteDecision?
-	if link.url == "codexbar-agentview://request" then
+	if link.url == "sterna://request" then
 		local ok, err = pcall(waitingRequest, cx)
 		if not ok then
-			tern.log.error("codexbar:", err)
+			tern.log.error("sterna:", err)
 		end
 		return { handled = true }
 	end
-	local id = string.match(link.url, "^codexbar%-agentview://card/([^/?#]+)/?$")
+	-- omp sessions started before the rename write the former scheme until /restart; drop after 2.0.
+	local id = string.match(link.url, "^sterna://card/([^/?#]+)/?$")
+		or string.match(link.url, "^codexbar%-agentview://card/([^/?#]+)/?$")
 	if not id then
 		return nil
 	end
@@ -2580,11 +2582,11 @@ local function poll(cx: WindowCx?)
 		for _, step in { waitingRequest, dropOrphanCards, lead, publishPanes, refreshCards } do
 			local ok, err = pcall(step, cx)
 			if not ok then
-				tern.log.error("codexbar:", err)
+				tern.log.error("sterna:", err)
 			end
 		end
 	end
-	-- What `codexbar-agentview://request` misses comes through here: a request from another window's dashboard.
+	-- What `sterna://request` misses comes through here: a request from another window's dashboard.
 	tern.timer(if cx and dashboard(cx) then 250 else 1000, poll)
 end
 

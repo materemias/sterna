@@ -575,10 +575,10 @@ def _read_agents() -> Agents:
 
 
 def _system_boot_id() -> str:
-    """This boot's id, read as codexbar_agents.py reads it for agents.json, or
+    """This boot's id, read as sterna_agents.py reads it for agents.json, or
     "" where there is none."""
-    import codexbar_agents
-    return codexbar_agents._read_boot_id()
+    import sterna_agents
+    return sterna_agents._read_boot_id()
 
 
 def _agents_stale(agents: Agents, now: datetime) -> bool:
@@ -705,12 +705,12 @@ class Omp:
 
 
 def _resume_text(session: str, cwd: str) -> str:
-    """Same form as codexbar_agents._resume_command, which Launch checks
+    """Same form as sterna_agents._resume_command, which Launch checks
     against. Windows takes that one itself: its PowerShell quoting has more
     rules than are worth keeping twice."""
     if state_paths.WINDOWS:
-        import codexbar_agents
-        return codexbar_agents._resume_command("omp", session, cwd, True)
+        import sterna_agents
+        return sterna_agents._resume_command("omp", session, cwd, True)
     command = shlex.join(["omp", "--resume", session])
     return f"{shlex.join(['cd', '--', cwd])} && {command}" if cwd else command
 
@@ -5366,7 +5366,7 @@ def cmd_heartbeat(args: argparse.Namespace) -> dict:
             }
             state["extension_panes"][args.session] = args.pane
         if args.pid is not None:
-            # codexbar_agents.py tells which session an omp process writes by
+            # sterna_agents.py tells which session an omp process writes by
             # this, in any terminal; a process runs one session at a time.
             pids = state["extension_pids"]
             state["extension_pids"] = {session: pid for session, pid in pids.items() if pid != args.pid}
@@ -5724,7 +5724,7 @@ def cmd_resume(args: argparse.Namespace) -> dict:
         raise BadInput("agents.json is unreadable: can't tell whether the session runs")
     state = _load_state()
     if _agents_stale(agents, _now()):
-        # It can't say which session runs: codexbar_focus.py --reserve, which
+        # It can't say which session runs: sterna_focus.py --reserve, which
         # the reopen goes through, checks the processes.
         agents = agents.untrusted()
     elif _running(state, agents, args.session):
@@ -5930,7 +5930,7 @@ def _add_pr_options(parser: argparse.ArgumentParser) -> None:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = _Parser(prog="codexbar_waiting.py", description=__doc__.splitlines()[0])
+    parser = _Parser(prog="sterna_waiting.py", description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
 
     def command(name: str, run) -> argparse.ArgumentParser:

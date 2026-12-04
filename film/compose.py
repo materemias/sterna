@@ -7,12 +7,12 @@ midnight-titanium devices, each showing its recorded screen. A camera flies betw
 pulls back to frame where the action was and where it goes, then pushes in. Pointers, clicks and
 pressed keys are drawn in.
 
-    uv run film/compose.py <film> [WORK]   (WORK defaults to /tmp/codexbar-agentview-film-<film>)
+    uv run film/compose.py <film> [WORK]   (WORK defaults to /tmp/sterna-film-<film>)
 
 The take (film/take_kde.py, film/take_tern.py) writes WORK/timeline.json:
 
     transitionMs  how long the camera takes between scenes
-    link          the outro pill's text (default github.com/materemias/codexbar-agentview)
+    link          the outro pill's text (default github.com/materemias/sterna)
     layout        "headline" (default): a caption above a wide stage card; "explainer": a column
                   of text on the left, telling the current chapter, and the stage card on the right
     devices       [{surface, kind: "display", size: [w, h], crop?: [x0, y0, x1, y1]}], left to right
@@ -31,7 +31,7 @@ The take (film/take_kde.py, film/take_tern.py) writes WORK/timeline.json:
     dots          explainer layout: how many progress dots the chapters fill
 
 Coordinates are shot pixels, before the crop. Needs ffmpeg, gifsicle optionally. Inter (SIL OFL)
-is downloaded once into ~/.cache/codexbar-agentview-film.
+is downloaded once into ~/.cache/sterna-film.
 """
 
 import io
@@ -51,9 +51,9 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 if len(sys.argv) < 2:
     sys.exit(__doc__)
 FILM = sys.argv[1]
-WORK = Path(sys.argv[2] if len(sys.argv) > 2 else f"/tmp/codexbar-agentview-film-{FILM}")
+WORK = Path(sys.argv[2] if len(sys.argv) > 2 else f"/tmp/sterna-film-{FILM}")
 DOCS = Path(__file__).resolve().parent.parent / "docs"
-CACHE = Path.home() / ".cache" / "codexbar-agentview-film"
+CACHE = Path.home() / ".cache" / "sterna-film"
 INTER = "https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip"
 FPS = 30
 W, H = 1600, 900
@@ -93,7 +93,7 @@ def font(kind: str, size: float) -> ImageFont.FreeTypeFont:
 timeline = json.loads((WORK / "timeline.json").read_text())
 frames, events = timeline["frames"], sorted(timeline["events"], key=lambda e: e["t"])
 TRANSITION_MS = timeline["transitionMs"]
-LINK = timeline.get("link", "github.com/materemias/codexbar-agentview")
+LINK = timeline.get("link", "github.com/materemias/sterna")
 scenes = [e for e in events if e["kind"] == "scene"]
 captions = [e for e in events if e["kind"] == "caption"]
 keys = [e for e in events if e["kind"] == "key"]

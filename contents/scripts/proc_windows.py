@@ -1,5 +1,5 @@
 """Windows process introspection through kernel32 and ntdll, mirroring the
-/proc reads codexbar_agents.py makes on Linux and proc_darwin.py's functions.
+/proc reads sterna_agents.py makes on Linux and proc_darwin.py's functions.
 
 A process's command line, folder and environment live in its PEB, which is
 read the way psutil does: NtQueryInformationProcess finds it, and

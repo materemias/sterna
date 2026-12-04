@@ -5,7 +5,7 @@ review, a deploy has to finish, you want to retry in two days, or the task is
 big and needs a free afternoon. When you come back, you need three things
 fast: why you left, what happened since, and what to do next.
 
-CodexBar AgentView keeps that for you. Each set-aside session gets your own
+Sterna keeps that for you. Each set-aside session gets your own
 sentence, a list of what it waits for, and a history of what happened. Code
 watches the waits. An AI model only runs when a wait sends the session a
 prompt you wrote, or when you ask the agent to write a check for you.
@@ -199,7 +199,7 @@ The Waiting tab, Plasma and tern-awui group sessions the same way:
 | When I have time | sessions you pinned or set aside for later |
 
 A session's group is its most urgent wait's. A repeating prompt shows as
-`↻ every 2h · next 16:00` in the session's status, row and card.
+`↻ every 2h ±30s · next 16:00` in the session's status, row and card.
 
 ## When a wait is fulfilled
 
@@ -504,7 +504,7 @@ Other things that used to stall:
 
 ## How it works
 
-Everything goes through one program, `contents/scripts/codexbar_waiting.py`.
+Everything goes through one program, `contents/scripts/sterna_waiting.py`.
 It is the only writer of `waiting.json` in the state folder and rewrites
 `waiting_view.json` after every change; Tern, the omp extension, Plasma and
 tern-awui read that view and act only through the CLI. The Tern plugin calls

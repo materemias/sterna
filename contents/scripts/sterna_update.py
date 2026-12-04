@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Whether a newer CodexBar AgentView release exists, and how this copy updates to it.
+"""Whether a newer Sterna release exists, and how this copy updates to it.
 
-    codexbar_update.py check [--max-age SECONDS]
-    codexbar_update.py update [--apply]
-    codexbar_update.py reload
+    sterna_update.py check [--max-age SECONDS]
+    sterna_update.py update [--apply]
+    sterna_update.py reload
+    sterna_update.py relink
 
 `check` asks GitHub for the latest release, at most once a day (once an hour
 after a failure), and prints
@@ -14,13 +15,14 @@ after a failure), and prints
 The request carries a generic User-Agent and nothing about the user. Its answer
 is cached in the state directory (`update_check.json`), which several pollers
 share under a lock, so a machine makes one request per interval however many
-Tern daemons ask. CODEXBAR_UPDATE_URL replaces the GitHub URL (tests).
+Tern daemons ask. STERNA_UPDATE_URL replaces the GitHub URL (tests).
 
 `update` prints the same; `update --apply` moves this checkout's branch forward
 to the release tag with `git merge --ff-only` and refuses, exiting 1, on
 anything else: uncommitted changes, a detached HEAD, a branch the tag doesn't
 fast-forward. It never stashes, resets or discards. `reload` asks Tern to load
-the plugin again from the updated files.
+the plugin again from the updated files. `relink` moves a link made before the
+rename, `codexbar-agentview.path` naming this checkout, to `sterna`.
 """
 from __future__ import annotations
 
@@ -40,12 +42,13 @@ from pathlib import Path
 
 import state_paths
 
-REPO = "materemias/codexbar-agentview"
+REPO = "materemias/sterna"
 API_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES_URL = f"https://github.com/{REPO}/releases"
 CLONE_URL = f"https://github.com/{REPO}.git"
-URL_ENV = "CODEXBAR_UPDATE_URL"
-PLUGIN_ID = "codexbar-agentview"
+URL_ENV = "STERNA_UPDATE_URL"
+PLUGIN_ID = "sterna"
+FORMER_ID = "codexbar-agentview"
 # The checkout this script runs from: contents/scripts/ sits two levels down.
 CHECKOUT = Path(__file__).resolve().parents[2]
 CACHE_NAME = "update_check.json"
@@ -84,7 +87,7 @@ def is_newer(latest: str, current: str) -> bool:
 def fetch_latest(url: str) -> dict:
     """The latest release as {"latest", "url"}; raises on any failure or an answer that isn't one."""
     request = urllib.request.Request(url, headers={
-        "Accept": "application/vnd.github+json", "User-Agent": "codexbar-agentview",
+        "Accept": "application/vnd.github+json", "User-Agent": "sterna",
     })
     with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT) as response:
         body = response.read(MAX_ANSWER + 1)
@@ -278,17 +281,88 @@ def _apply(checkout: Path) -> tuple[int, dict]:
     return 0, {"ok": True, "updated": True, "from": found["current"], "to": found["latest"], "branch": plan["branch"]}
 
 
-def reload_plugin() -> tuple[int, dict]:
-    from codexbar_agents import tern_bin
+def _tern(*args: str) -> subprocess.CompletedProcess:
+    from sterna_agents import tern_bin
 
+    argv = [tern_bin() or "tern", "plugin", *args]
     try:
-        done = subprocess.run([tern_bin() or "tern", "plugin", "reload", PLUGIN_ID], capture_output=True,
-                              text=True, timeout=60, check=False)
+        return subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False)
     except (OSError, subprocess.TimeoutExpired) as error:
+        return subprocess.CompletedProcess(argv, 1, "", str(error))
+
+
+def _failed(done: subprocess.CompletedProcess) -> tuple[int, dict]:
+    return 1, {"ok": False, "error": _first_line(done.stderr or done.stdout) or f"exit {done.returncode}"}
+
+
+def reload_plugin() -> tuple[int, dict]:
+    done = _tern("reload", PLUGIN_ID)
+    return _failed(done) if done.returncode != 0 else (0, {"ok": True})
+
+
+# Tern's settings.json names each widget bar entry "<plugin id>/<widget>".
+_FORMER_WIDGET = re.compile(r'("id"\s*:\s*")' + re.escape(FORMER_ID) + "/")
+
+
+def _rename_widgets(settings: Path) -> int:
+    """Points the widget bar's entries for the former plugin id at `sterna`, so
+    they stay on the bar. Rewrites only those ids; Tern reloads the file."""
+    try:
+        text = settings.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return 0
+    renamed, count = _FORMER_WIDGET.subn(r"\g<1>" + PLUGIN_ID + "/", text)
+    if count:
+        temporary = settings.with_name(f"{settings.name}.{os.getpid()}.tmp")
+        temporary.write_text(renamed, encoding="utf-8")
+        os.replace(temporary, settings)
+    return count
+
+
+def relink(checkout: Path = CHECKOUT) -> tuple[int, dict]:
+    """Renames a `codexbar-agentview` link to this checkout to `sterna`.
+
+    Tern loads a linked package under its manifest's id whatever the link's
+    name, and reloads its plugins when a link file changes. Renaming the file
+    keeps the plugin linked once throughout: `tern plugin link` beside the old
+    link would load it twice and raise a "duplicate id" problem."""
+    found = _tern("dir")
+    if found.returncode != 0:
+        return _failed(found)
+    if not found.stdout.strip():
+        return 1, {"ok": False, "error": "tern plugin dir printed no folder"}
+    plugins = Path(found.stdout.strip())
+    try:
+        widgets = _rename_widgets(plugins.parent / "settings.json")
+    except (OSError, UnicodeError) as error:
         return 1, {"ok": False, "error": str(error)}
-    if done.returncode != 0:
-        return 1, {"ok": False, "error": _first_line(done.stderr or done.stdout) or f"exit {done.returncode}"}
-    return 0, {"ok": True}
+    former, current = plugins / f"{FORMER_ID}.path", plugins / f"{PLUGIN_ID}.path"
+    try:
+        named = former.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        named = ""
+    except (OSError, UnicodeError) as error:
+        return 1, {"ok": False, "error": str(error)}
+    if not named or Path(named).resolve() != (checkout / "tern").resolve():
+        return 0, {"ok": True, "relinked": False, "widgets": widgets}
+    if current.exists():
+        try:
+            other = current.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeError) as error:
+            return 1, {"ok": False, "error": str(error)}
+        if Path(other).resolve() != (checkout / "tern").resolve():
+            return 1, {"ok": False, "error": f"{current} links {other}, so {former} stays: Tern loads both as one id."}
+    try:
+        if current.exists():
+            former.unlink()
+        else:
+            os.replace(former, current)
+    except FileNotFoundError:
+        # Another Tern daemon on this configuration renamed it first.
+        pass
+    except OSError as error:
+        return 1, {"ok": False, "error": str(error)}
+    return 0, {"ok": True, "relinked": True, "widgets": widgets}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -300,10 +374,13 @@ def main(argv: list[str] | None = None) -> int:
     update = commands.add_parser("update", help="how this checkout updates; --apply does it")
     update.add_argument("--apply", action="store_true")
     commands.add_parser("reload", help="load the Tern plugin again")
+    commands.add_parser("relink", help="link this checkout as sterna in place of a codexbar-agentview link")
     args = parser.parse_args(argv)
     state_paths.migrate()
     if args.command == "reload":
         code, answer = reload_plugin()
+    elif args.command == "relink":
+        code, answer = relink()
     elif args.command == "update" and args.apply:
         code, answer = apply_update()
     else:
