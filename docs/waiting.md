@@ -211,6 +211,15 @@ while the machine sleeps comes when it wakes, and the later runs move with it.
 A run that comes due while the last one is still going is skipped, so a slow
 run never piles up.
 
+Each run comes a little early or late, at random: up to a tenth of the
+interval, at most 30 seconds (`every 1m` ±6 s, `every 10m` ±30 s), so repeats
+set alike don't all send their prompts at once. The offsets don't add up: the
+next run counts from when this one would have come without its offset. A run
+that could fall past a `for` window's end comes on time instead. The status shows it
+(`↻ every 10m ±30s · next 12:10`). The agent's `waitingfor` tool takes a
+`jitter` of its own: `0` for none, a duration such as `2m`, or a share of the
+interval such as `20%`; it must stay shorter than the interval.
+
 ### A person, or anything else
 
 `/wait for Anna's answer on the schema` records what you wait for in your own
@@ -272,7 +281,7 @@ Every surface marks a wait the same way:
 | ⚠️ | needs you: a check failed, a PR conflicts or was closed, a prompt couldn't be sent |
 | ⏰ | overdue: its deadline passed, still watched |
 | 🔧 | at work: the agent runs the wait's prompt |
-| ↻ | a repeat, with its next run (`↻ every 2h · next 16:00`) |
+| ↻ | a repeat, with its next run (`↻ every 2h ±30s · next 16:00`) |
 | ⏲ | waiting for a time |
 | ⏳ | waiting for anything else |
 

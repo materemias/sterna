@@ -142,6 +142,11 @@ class Case(unittest.TestCase):
         creator = mock.patch.object(waiting, "_ancestor_daemon", lambda: self.creator)
         creator.start()
         self.addCleanup(creator.stop)
+        # A repeat's random offset in ±jitter_s (`_jitter_offset`); a test sets one to draw it.
+        self.jitter_draw = lambda jitter_s: 0
+        draw = mock.patch.object(waiting, "_jitter_offset", lambda jitter_s: self.jitter_draw(jitter_s))
+        draw.start()
+        self.addCleanup(draw.stop)
 
     def agents(
         self, *live: str, closed: list[dict] | None = None, boot: str = "", swept_at: datetime | None = None,
@@ -4806,15 +4811,15 @@ class RepeatTests(Case):
         seen = self.wait_of(wait)
         self.assertEqual((seen["label"], seen["ball"], seen["state"]), ("Every 1h", "on_timer", "waiting"))
         self.assertEqual(seen["repeat"], {
-            "every": "1h", "next_at": (T0 + timedelta(hours=1)).isoformat(), "runs": 0,
+            "every": "1h", "jitter": "30s", "next_at": (T0 + timedelta(hours=1)).isoformat(), "runs": 0,
             "times": None, "ends_at": None, "until": None,
         })
-        self.assertEqual(seen["summary"], "↻ every 1h · next 13:00")
+        self.assertEqual(seen["summary"], "↻ every 1h ±30s · next 13:00")
         self.assertTrue(seen["has_prompt"])
         session = self.session()
-        self.assertEqual(session["status"], "↻ every 1h · next 13:00")
-        self.assertEqual(session["line"], "↻ every 1h · next 13:00")
-        self.assertEqual(session["composer"], {"mark": "↻", "text": "every 1h · next 13:00", "detail": "", "more": 0})
+        self.assertEqual(session["status"], "↻ every 1h ±30s · next 13:00")
+        self.assertEqual(session["line"], "↻ every 1h ±30s · next 13:00")
+        self.assertEqual(session["composer"], {"mark": "↻", "text": "every 1h ±30s · next 13:00", "detail": "", "more": 0})
         self.at(minutes=59)
         self.assertEqual(self.claim(), [])
         self.assertEqual(self.at(hours=1)["actions"], [])
@@ -4836,7 +4841,7 @@ class RepeatTests(Case):
         self.at(hours=2)
         self.at(hours=2, minutes=10)
         self.assertEqual(self.runs(), ["Run 1: Every 1h", "Skipped a run: the last one is still going"])
-        self.assertEqual(self.wait_of(wait)["summary"], "↻ every 1h · next after this run")
+        self.assertEqual(self.wait_of(wait)["summary"], "↻ every 1h ±30s · next after this run")
         self.clock = T0 + timedelta(hours=2, minutes=30)
         self.finish_turn()
         self.assertEqual(
@@ -4850,13 +4855,13 @@ class RepeatTests(Case):
 
     def test_ends_after_its_runs(self) -> None:
         wait = self.repeat("--times", "2")
-        self.assertEqual(self.wait_of(wait)["summary"], "↻ every 1h · next 13:00 · 0/2")
+        self.assertEqual(self.wait_of(wait)["summary"], "↻ every 1h ±30s · next 13:00 · 0/2")
         self.at(hours=1)
         self.deliver()
         self.finish_turn()
         self.at(hours=2)
         self.deliver()
-        self.assertEqual(self.wait_of(wait)["summary"], "↻ every 1h · last run · 2/2")
+        self.assertEqual(self.wait_of(wait)["summary"], "↻ every 1h ±30s · last run · 2/2")
         self.at(hours=3)
         self.assertEqual(self.wait_of(wait)["state"], "waiting")
         self.finish_turn()
@@ -4869,7 +4874,7 @@ class RepeatTests(Case):
 
     def test_ends_with_its_window_and_drops_a_run_not_sent(self) -> None:
         wait = self.repeat("--for", "90m")
-        self.assertEqual(self.wait_of(wait)["summary"], "↻ every 1h · next 13:00 · until 13:30")
+        self.assertEqual(self.wait_of(wait)["summary"], "↻ every 1h ±30s · next 13:00 · until 13:30")
         self.at(hours=1)
         self.at(minutes=90)
         self.assertEqual(self.wait_of(wait)["fired_text"], "Every 1h: ended after 0 runs")
@@ -4880,7 +4885,7 @@ class RepeatTests(Case):
         self.assertEqual(self.wait_of(wait)["label"], "Every 1h until the deploy is green")
         self.run_cli("note", "--session", SID, "--text", "ship it")
         self.assertEqual(
-            self.session()["line"], '↻ every 1h · next 13:00 · until the deploy is green · "ship it"',
+            self.session()["line"], '↻ every 1h ±30s · next 13:00 · until the deploy is green · "ship it"',
         )
         self.at(hours=1)
         text = self.deliver()["text"]
@@ -4926,8 +4931,8 @@ class RepeatTests(Case):
     def test_a_label_of_its_own_comes_first(self) -> None:
         self.repeat("--label", "Ping reviewers")
         session = self.session()
-        self.assertEqual(session["status"], "↻ Ping reviewers · every 1h · next 13:00")
-        self.assertEqual(session["line"], "↻ Ping reviewers · every 1h · next 13:00")
+        self.assertEqual(session["status"], "↻ Ping reviewers · every 1h ±30s · next 13:00")
+        self.assertEqual(session["line"], "↻ Ping reviewers · every 1h ±30s · next 13:00")
 
     def test_only_a_repeat_can_be_ended(self) -> None:
         wait = self.add("--kind", "time", "--in", "1h")["id"]
@@ -4938,7 +4943,7 @@ class RepeatTests(Case):
             "--kind", "command", "--argv", "true", "--label", "Deploy green",
             "--every", "30m", "--prompt", "check it",
         )
-        self.assertEqual(self.session()["line"], "⏳ Deploy green · ↻ every 30m · next 12:30")
+        self.assertEqual(self.session()["line"], "⏳ Deploy green · ↻ every 30m ±30s · next 12:30")
 
     def test_a_command_that_holds_ends_the_repeat_and_its_queued_run(self) -> None:
         marker = self.root / "done"
@@ -4964,7 +4969,7 @@ class RepeatTests(Case):
             "--kind", "pr", "--repo", "o/r", "--number", "7", "--until", "merged",
             "--every", "1h", "--prompt", "nudge the reviewers",
         )["id"]
-        self.assertEqual(self.wait_of(wait)["summary"], "PR#7 merged · ↻ every 1h · next 13:00")
+        self.assertEqual(self.wait_of(wait)["summary"], "PR#7 merged · ↻ every 1h ±30s · next 13:00")
         self.at(hours=1)
         self.assertEqual(self.claim()[0]["text"], "nudge the reviewers")
         merged.append(True)
@@ -5067,6 +5072,86 @@ class RepeatTests(Case):
         self.repeat(every="2m")
         self.assertEqual(self.tick()["next_tick_s"], 120)
 
+    def test_a_run_comes_late_by_its_draw_and_a_tick_between_keeps_it(self) -> None:
+        self.jitter_draw = lambda jitter_s: jitter_s
+        wait = self.repeat(every="10m")
+        self.assertEqual(self.wait_of(wait)["repeat"]["next_at"], (T0 + timedelta(minutes=10, seconds=30)).isoformat())
+        self.at(seconds=5)
+        self.at(minutes=10, seconds=29)
+        self.assertEqual(self.claim(), [])
+        self.at(minutes=10, seconds=30)
+        self.assertEqual(self.claim()[0]["text"], "check it")
+
+    def test_a_run_comes_early_by_its_draw(self) -> None:
+        self.jitter_draw = lambda jitter_s: -jitter_s
+        self.repeat(every="10m")
+        self.at(minutes=9, seconds=29)
+        self.assertEqual(self.claim(), [])
+        self.at(minutes=9, seconds=30)
+        self.assertEqual(self.claim()[0]["text"], "check it")
+
+    def test_a_run_near_the_windows_end_comes_undrawn(self) -> None:
+        self.jitter_draw = lambda jitter_s: jitter_s
+        wait = self.repeat("--for", "10m1s", every="10m")
+        self.assertEqual(self.wait_of(wait)["repeat"]["next_at"], (T0 + timedelta(minutes=10)).isoformat())
+        self.at(minutes=10)
+        self.assertEqual(self.claim()[0]["text"], "check it")
+
+    def test_a_tick_just_before_a_drawn_run_still_reaches_it_inside_the_window(self) -> None:
+        self.jitter_draw = lambda jitter_s: jitter_s
+        wait = self.repeat("--for", "1m7s", every="1m")
+        # Another wait's tick lands at 60 s, then the scheduler's; the extension takes what each queued.
+        moment = timedelta(minutes=1)
+        for _ in range(2):
+            answer = self.at(seconds=moment.total_seconds())
+            for prompt in self.claim():
+                self.run_cli("ack", "--action", prompt["action"], "--result", "delivered")
+            moment += timedelta(seconds=answer["next_tick_s"])
+        self.finish_turn()
+        self.assertEqual(self.wait_of(wait)["fired_text"], "Every 1m: ended after 1 run")
+
+    def test_draws_do_not_add_up_so_a_window_keeps_its_run_count(self) -> None:
+        self.jitter_draw = lambda jitter_s: -jitter_s
+        wait = self.repeat("--for", "3h")
+        self.at(minutes=59, seconds=30)
+        self.deliver()
+        self.finish_turn()
+        # Counted from 13:00, where the run would have come undrawn, not from 12:59:30.
+        self.assertEqual(self.wait_of(wait)["repeat"]["next_at"], (T0 + timedelta(hours=1, minutes=59, seconds=30)).isoformat())
+        self.at(hours=1, minutes=59, seconds=30)
+        self.deliver()
+        self.finish_turn()
+        self.at(hours=3)
+        self.assertEqual(self.wait_of(wait)["fired_text"], "Every 1h: ended after 2 runs")
+
+    def test_a_late_draw_after_an_early_run_survives_a_tick_between(self) -> None:
+        draws = iter([-1, 1])
+        self.jitter_draw = lambda jitter_s: next(draws) * jitter_s
+        wait = self.repeat(every="10m")
+        self.at(minutes=9, seconds=30)
+        self.deliver()
+        self.finish_turn()
+        # From 12:10, where the first run would have come undrawn, plus 10m and 30 s.
+        due = (T0 + timedelta(minutes=20, seconds=30)).isoformat()
+        self.assertEqual(self.wait_of(wait)["repeat"]["next_at"], due)
+        self.at(minutes=9, seconds=35)
+        self.assertEqual(self.wait_of(wait)["repeat"]["next_at"], due)
+
+    def test_jitter_scales_with_the_interval_and_takes_its_option(self) -> None:
+        for every, argv, shown in (
+            ("1m", [], "every 1m ±6s"),
+            ("10m", [], "every 10m ±30s"),
+            ("1d", [], "every 1d ±30s"),
+            ("10m", ["--jitter", "0"], "every 10m"),
+            ("10m", ["--jitter", "2m"], "every 10m ±2m"),
+            ("1m", ["--jitter", "20%"], "every 1m ±12s"),
+            ("10m", ["--jitter", "0s"], "every 10m"),
+        ):
+            with self.subTest(every=every, argv=argv):
+                wait = self.repeat(*argv, every=every)
+                self.assertTrue(self.wait_of(wait)["summary"].startswith(f"↻ {shown} · "))
+                self.run_cli("stop", "--session", SID, "--wait", wait)
+
     def test_every_rules(self) -> None:
         for argv in (
             ["--kind", "repeat", "--prompt", "x"],
@@ -5075,6 +5160,10 @@ class RepeatTests(Case):
             ["--kind", "repeat", "--every", "1h"],
             ["--kind", "repeat", "--every", "1h", "--for", "30m", "--prompt", "x"],
             ["--kind", "repeat", "--every", "1h", "--for", "1h", "--prompt", "x"],
+            ["--kind", "repeat", "--every", "1m", "--jitter", "1m", "--prompt", "x"],
+            ["--kind", "repeat", "--every", "10m", "--jitter", "100%", "--prompt", "x"],
+            ["--kind", "repeat", "--every", "10m", "--jitter", "soon", "--prompt", "x"],
+            ["--kind", "command", "--argv", "true", "--jitter", "5s"],
             ["--kind", "repeat", "--every", "1h", "--times", "0", "--prompt", "x"],
             ["--kind", "repeat", "--every", "1h", "--prompt", "x",
              "--verify", '{"type": "command", "argv": ["true"]}'],
@@ -5091,6 +5180,12 @@ class RepeatTests(Case):
             "add", "--pane", "4", "--kind", "command", "--argv", "true",
             "--every", "1h", "--prompt", "x", expect=2,
         )
+
+
+class JitterDrawTests(unittest.TestCase):
+    def test_a_draw_stays_in_its_band_and_reaches_both_ends(self) -> None:
+        draws = {waiting._jitter_offset(6) for _ in range(2000)}
+        self.assertEqual(draws, set(range(-6, 7)))
 
 
 class ResumeTests(Case):
@@ -6663,7 +6758,8 @@ class ClampTests(Case):
         waits = self.waits()
         bound = (self.clock + timedelta(seconds=waiting.DEFAULT_INTERVAL_S)).isoformat()
         self.assertEqual(waits[check]["next_check_at"], bound)
-        self.assertEqual(waits[runs]["repeat"]["next_at"], (self.clock + timedelta(hours=1)).isoformat())
+        # An interval and two jitters: an undrawn time up to a jitter ahead, then a draw.
+        self.assertEqual(waits[runs]["repeat"]["next_at"], (self.clock + timedelta(hours=1, minutes=1)).isoformat())
         self.assertEqual(waits[deadline]["deadline"], self.far())
 
     def test_a_snooze_from_before_snooze_s_keeps_its_length(self) -> None:

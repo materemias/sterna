@@ -901,7 +901,7 @@ async function readViewFile() {
 }
 
 /** The tool's add parameters the CLI takes as `--name`, an underscore as a dash (deadline_in: --deadline-in). */
-const TOOL_FLAGS = ["at", "in", "interval", "predicate", "what", "until", "bots", "size", "label", "note", "deadline", "deadline_in", "prompt", "verify", "after", "every", "for", "times"];
+const TOOL_FLAGS = ["at", "in", "interval", "predicate", "what", "until", "bots", "size", "label", "note", "deadline", "deadline_in", "prompt", "verify", "after", "every", "for", "times", "jitter"];
 
 const NOT_PARKED_OUTSIDE_TERN = "not parked: this omp runs outside Tern, so there is no pane to park";
 /** A session snooze outside Tern refused: it closes the session, and closing now would lose `why`. */
@@ -2104,6 +2104,10 @@ export default function (pi) {
 				),
 			for: z.string().optional().describe("with every: end the repeat after this long, longer than every"),
 			times: z.number().int().optional().describe("with every: end the repeat after this many runs"),
+			jitter: z
+				.string()
+				.optional()
+				.describe("with every: how far each run may come early or late, drawn at random: 0, a duration (45s) or a share of every (20%); default a tenth of every, at most 30s"),
 			bots: z.string().optional().describe("pr: review bots, comma separated"),
 			size: z.enum(["S", "M", "L"]).optional().describe("later: how big the task is"),
 			deadline: z.string().optional().describe("add: tell the user if nothing happened by this time"),

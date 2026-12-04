@@ -11,6 +11,7 @@
 
 - Claude, Codex, z.ai and OpenCode Go usage comes from omp first, the CodexBar CLI as fallback.
 - Settings list only the usage providers that are logged in, including any omp reports.
+- A repeat's runs come up to 30 seconds early or late at random, or as the agent's `jitter` says.
 - The About pages show Sterna's logo and the installed codexbar CLI's version.
 
 ### Docs

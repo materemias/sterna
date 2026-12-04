@@ -21,6 +21,7 @@ import functools
 import json
 import math
 import os
+import random
 import re
 import shlex
 import signal
@@ -171,6 +172,10 @@ KIND_OPTIONS = {
 REPEAT_KINDS = ("repeat", "command", "pr", "release")
 REPEAT_MIN_S = 60
 REPEAT_MAX_S = 365 * 24 * 3600
+# A run comes up to this much early or late unless --jitter says otherwise: a
+# tenth of --every, at most REPEAT_JITTER_MAX_S, so repeats set alike spread out.
+REPEAT_JITTER_MAX_S = 30
+REPEAT_JITTER_PARTS = 10
 # How long a resume the Tern window opened, or still has to open, may take to
 # bring the session up before the wait comes back to me.
 RESUME_GRACE_S = 3 * 60
@@ -1621,9 +1626,9 @@ def _arm(wait: dict, now: datetime) -> None:
         wait["next_check_at"] = _iso(now)
     repeat = wait.get("repeat")
     if repeat:
-        repeat["next_at"] = _iso(now + timedelta(seconds=repeat["every_s"]))
         if repeat["for_s"] is not None:
             repeat["ends_at"] = _iso(now + timedelta(seconds=repeat["for_s"]))
+        _schedule_run(repeat, now)
     wait.update(state="waiting", armed_at=_iso(now))
     _checks_work(wait)
     _touch(wait)
@@ -1882,7 +1887,7 @@ def _run_over(state: dict, record: dict, entry: dict, now: datetime) -> None:
     if _repeat_spent(repeat):
         _end_repeat(state, record, wait, now)
     elif repeat["next_at"] is None:
-        repeat["next_at"] = _iso(now + timedelta(seconds=repeat["every_s"]))
+        _schedule_run(repeat, now)
 
 
 def _attention(
@@ -3299,6 +3304,36 @@ def _unsnooze(state: dict, record: dict, wait: dict, now: datetime) -> None:
         _fire(state, record, wait, now, fired=wait.get("fired_text"), ending=True)
 
 
+def _default_jitter_s(every_s: int) -> int:
+    return min(REPEAT_JITTER_MAX_S, every_s // REPEAT_JITTER_PARTS)
+
+
+def _jitter_s(repeat: dict) -> int:
+    """How far a run may come early or late. A repeat added before jitter
+    existed stores none and takes the default."""
+    jitter = repeat.get("jitter_s")
+    return _default_jitter_s(repeat["every_s"]) if jitter is None else jitter
+
+
+def _jitter_offset(jitter_s: int) -> int:
+    return random.randint(-jitter_s, jitter_s)
+
+
+def _schedule_run(repeat: dict, base: datetime) -> None:
+    """The next run, one interval from `base`, give or take the jitter; drawn
+    once, when saved, so every surface shows the same next run. `offset_s`
+    keeps the draw, so the run after it counts from the undrawn time. A run
+    whose band, plus the shortest gap between ticks, reaches the window's end
+    comes undrawn: it runs only if it would without jitter, and a drawn one is
+    always ticked in time."""
+    every = repeat["every_s"]
+    jitter = _jitter_s(repeat)
+    ends = _stamp(repeat["ends_at"])
+    near_end = ends is not None and base.timestamp() + every + jitter + TICK_MIN_S >= ends
+    offset = 0 if near_end else _jitter_offset(jitter)
+    repeat.update(next_at=_iso(base + timedelta(seconds=every + offset)), offset_s=offset)
+
+
 def _run_text(wait: dict) -> str:
     repeat = wait["repeat"]
     text = repeat["prompt"]
@@ -3329,7 +3364,7 @@ def _repeat_step(state: dict, record: dict, wait: dict, now: datetime) -> None:
         # A skipped run counts from the end of the one going on (`_run_over`);
         # this catches a run that left the queue some other way.
         if repeat["running"] is None:
-            repeat["next_at"] = _iso(now + timedelta(seconds=repeat["every_s"]))
+            _schedule_run(repeat, now)
         return
     if due > stamp:
         return
@@ -3342,7 +3377,11 @@ def _repeat_step(state: dict, record: dict, wait: dict, now: datetime) -> None:
     wait["snooze_s"] = None
     # The last run has no next one.
     spent = _repeat_spent(repeat)
-    repeat["next_at"] = None if spent else _iso(now + timedelta(seconds=repeat["every_s"]))
+    if spent:
+        repeat["next_at"] = None
+    else:
+        # A repeat saved before jitter existed has no `offset_s`.
+        _schedule_run(repeat, now - timedelta(seconds=repeat.get("offset_s", 0)))
     _log(record, now, wait, f"Run {repeat['runs']}: {wait['label']}")
 
 
@@ -3449,7 +3488,9 @@ def _clamp(state: dict, now: datetime, problems: list[str]) -> None:
                 bound(wait, wait, "verify_claim_until", RETRY_DEAD_S)
                 repeat = wait.get("repeat")
                 if repeat:
-                    bound(wait, repeat, "next_at", max(repeat["every_s"], wait.get("snooze_s") or 0))
+                    # A run counts from the last one's undrawn time, up to a jitter ahead, then draws its own.
+                    latest = repeat["every_s"] + 2 * _jitter_s(repeat)
+                    bound(wait, repeat, "next_at", max(latest, wait.get("snooze_s") or 0))
                 if wait["state"] == "snoozed":
                     bound(wait, wait, "refire_at", wait.get("snooze_s") or SNOOZE_BOUND_S)
 
@@ -3555,10 +3596,11 @@ def _outcome(wait: dict) -> str | None:
 def _repeat_view(repeat: dict | None) -> dict | None:
     if not repeat:
         return None
+    jitter = _jitter_s(repeat)
     return {
-        "every": _interval_text(repeat["every_s"]), "next_at": repeat["next_at"],
-        "runs": repeat["runs"], "times": repeat["times"], "ends_at": repeat["ends_at"],
-        "until": repeat["until"],
+        "every": _interval_text(repeat["every_s"]), "jitter": _interval_text(jitter) if jitter else None,
+        "next_at": repeat["next_at"], "runs": repeat["runs"], "times": repeat["times"],
+        "ends_at": repeat["ends_at"], "until": repeat["until"],
     }
 
 
@@ -3570,7 +3612,8 @@ def _default_repeat_label(repeat: dict) -> str:
 
 def _repeat_text(repeat: dict, state: str, now: datetime) -> str:
     """`every 2h · next 16:00 · 3/5 · until 18:00`, from a wait view's `repeat`."""
-    parts = [f"every {repeat['every']}"]
+    every = f"every {repeat['every']}"
+    parts = [f"{every} ±{repeat['jitter']}" if repeat["jitter"] else every]
     spent = _repeat_spent(repeat)
     if state == "waiting":
         if repeat["next_at"]:
@@ -4409,6 +4452,15 @@ def _condition(args: argparse.Namespace) -> dict:
     return {"type": kind}
 
 
+def _parse_jitter(text: str, every_s: int) -> int:
+    """`0` (`0s`, `0m`, …), a duration (`45s`) or a share of --every (`20%`)."""
+    value = text.strip().lower()
+    if re.fullmatch(r"0+[smhdw]?", value):
+        return 0
+    share = re.fullmatch(r"(\d+)%", value)
+    return every_s * int(share[1]) // 100 if share else _parse_duration(value)
+
+
 def _repeat_options(args: argparse.Namespace) -> dict | None:
     """The `repeat` of a new wait, None without `--every`. Its prompt is the one
     that repeats, so the wait itself fires none."""
@@ -4416,7 +4468,7 @@ def _repeat_options(args: argparse.Namespace) -> dict | None:
     if args.every is None:
         if kind == "repeat":
             raise BadInput("repeat needs --every")
-        for value, flag in ((args.for_, "--for"), (args.times, "--times")):
+        for value, flag in ((args.for_, "--for"), (args.times, "--times"), (args.jitter, "--jitter")):
             if value is not None:
                 raise BadInput(f"{flag} needs --every")
         return None
@@ -4425,6 +4477,9 @@ def _repeat_options(args: argparse.Namespace) -> dict | None:
     every = _parse_duration(args.every)
     if not REPEAT_MIN_S <= every <= REPEAT_MAX_S:
         raise BadInput("--every must be between 1m and 365d")
+    jitter = _default_jitter_s(every) if args.jitter is None else _parse_jitter(args.jitter, every)
+    if jitter >= every:
+        raise BadInput("--jitter must be shorter than --every")
     for_s = None if args.for_ is None else _parse_duration(args.for_)
     # The first run is due when a window of exactly --every closes, and a closed window ends it first.
     if for_s is not None and for_s <= every:
@@ -4437,8 +4492,8 @@ def _repeat_options(args: argparse.Namespace) -> dict | None:
     if args.verify:
         raise BadInput("--verify does not apply to a repeating prompt")
     return {
-        "every_s": every, "prompt": prompt, "for_s": for_s, "ends_at": None,
-        "times": args.times, "runs": 0, "next_at": None, "running": None,
+        "every_s": every, "jitter_s": jitter, "prompt": prompt, "for_s": for_s, "ends_at": None,
+        "times": args.times, "runs": 0, "next_at": None, "offset_s": 0, "running": None,
         "last_run_at": None, "until": (_text(args.until) or None) if kind == "repeat" else None,
     }
 
@@ -5971,6 +6026,7 @@ def _parser() -> argparse.ArgumentParser:
     add.add_argument("--every")
     add.add_argument("--for", dest="for_")
     add.add_argument("--times", type=int)
+    add.add_argument("--jitter")
     # The Tern daemon of the window that adds it: a pane wait or a park names its panes.
     add.add_argument("--daemon")
 
