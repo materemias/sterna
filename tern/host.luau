@@ -77,11 +77,12 @@ local WAITING_RETRY_S = 60
 tern.kv.set("python", PYTHON)
 
 -- One-shot: carry the plugin's state over from its former ids, `codexbar-agentview`, then `codexbar`.
-if tern.kv.get("settings") == nil then
+-- `carried` marks it done: a 1.0.2 install whose settings were never changed has no `settings` key.
+if tern.kv.get("carried") == nil and tern.kv.get("settings") == nil then
 	for _, former in { "codexbar-agentview", "codexbar" } do
 		local ok, raw = pcall(tern.fs.read, tern.plugin.data .. "/../" .. former .. "/kv.json", 1024 * 1024)
 		local okj, old = pcall(tern.json.decode, if ok then raw else "")
-		if okj and type(old) == "table" and type(old.settings) == "table" then
+		if okj and type(old) == "table" and next(old) ~= nil then
 			-- Pending resumes, launches and toasts too, not only settings.
 			for key, value in old do
 				if tern.kv.get(key) == nil then
@@ -92,6 +93,7 @@ if tern.kv.get("settings") == nil then
 		end
 	end
 end
+tern.kv.set("carried", true)
 local FORECAST_URL = "https://codex-reset.com/api/forecast"
 
 local TICK_MS = 500
