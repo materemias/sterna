@@ -1715,6 +1715,7 @@ class StateMigrationTests(IsolatedUsageTestCase):
 
         fetch.state_paths.migrate()
         self.assertEqual((target / "waiting.json").read_text(), "waits")
+        self.assertEqual(list(state.glob("codexbar-agentview.old-*")), [])
 
     def test_state_made_under_the_new_name_first_joins_the_former(self) -> None:
         state = self.home / ".local/state"
@@ -1729,7 +1730,7 @@ class StateMigrationTests(IsolatedUsageTestCase):
         fetch.state_paths.migrate()
         self.assertEqual(((target / "waiting.json").read_text(), (target / "heartbeat").read_text()),
                          ("waits", "new"))
-        self.assertTrue(former.is_symlink())
+        self.assertEqual(former.resolve(), target.resolve())
         [kept] = state.glob("codexbar-agentview.old-*")
         self.assertEqual((kept / "heartbeat").read_text(), "old")
 
@@ -1744,7 +1745,7 @@ class StateMigrationTests(IsolatedUsageTestCase):
         self.assertFalse(former.exists())
 
         fetch.state_paths.migrate()
-        self.assertTrue(former.is_symlink())
+        self.assertEqual(former.resolve(), target.resolve())
         self.assertEqual((former / "waiting.json").read_text(), "waits")
         self.assertEqual(sorted(p.name for p in target.iterdir()), ["waiting.json"])
 

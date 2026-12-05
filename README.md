@@ -373,8 +373,8 @@ the first time a helper runs, and the old path stays as a link to the new one;
 A linked checkout relinks itself: after `git pull` (or the in-app update),
 Tern loads the plugin as `sterna`, which renames its link, moves your widget
 bar entries to the new ID and copies the old settings on first start. The
-dashboard pane you updated from shows "Shell exited"; close it and reopen the
-dashboard with `Ctrl+Alt+U`. Reinstall the omp extension, which replaces its old
+dashboard pane you updated from closes; reopen it with `Ctrl+Alt+U`. Reinstall
+the omp extension, which replaces its old
 `codexbar-waitingfor.ts` entry, and `/restart` long-running omp sessions:
 
 ```sh

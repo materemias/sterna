@@ -142,6 +142,16 @@ def _link_directory(link: Path, target: Path) -> None:
         link.symlink_to(target, target_is_directory=True)
 
 
+def _is_link(path: Path) -> bool:
+    """A symlink, or the junction `_link_directory` makes on Windows, which
+    `Path.is_symlink` does not report."""
+    try:
+        os.readlink(path)
+    except OSError:
+        return False
+    return True
+
+
 def state_dir() -> Path:
     """The state directory for the current environment; never touches disk."""
     base = os.environ.get("XDG_STATE_HOME", "")
@@ -201,9 +211,9 @@ def migrate() -> Path:
         for handle in (former_held, held):
             make_private(handle.fileno())
             lock(handle)
-        if former.is_dir() and not former.is_symlink():
+        if former.is_dir() and not _is_link(former):
             _absorb_former(former, target)
-        elif (target / _LINK_PENDING).exists() and not former.exists() and not former.is_symlink():
+        elif (target / _LINK_PENDING).exists() and not former.exists() and not _is_link(former):
             _link_directory(former, target)
             (target / _LINK_PENDING).unlink()
         target.mkdir(mode=0o700, exist_ok=True)

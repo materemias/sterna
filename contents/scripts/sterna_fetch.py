@@ -413,7 +413,7 @@ def _rotations(providers: list[str], meridian: "_Meridian | None") -> dict:
 def _claude_account_files(config_dir: str) -> list[str]:
     """Where Claude Code saves the login's account (`oauthAccount`)."""
     paths = [os.path.join(config_dir, ".claude.json")]
-    if config_dir == _expand("~/.claude"):
+    if os.path.normcase(os.path.normpath(config_dir)) == os.path.normcase(os.path.normpath(_expand("~/.claude"))):
         paths.append(_expand("~/.claude.json"))
     return paths
 

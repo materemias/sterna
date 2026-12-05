@@ -2590,10 +2590,36 @@ local function poll(cx: WindowCx?)
 	tern.timer(if cx and dashboard(cx) then 250 else 1000, poll)
 end
 
+-- A window open across the rename holds the pre-rename widget ids in memory and
+-- saves them back over `sterna_update.py relink`'s rename, and its dashboard pane
+-- names a block kind no plugin registers any more, so it closes. Drop after 2.0.
+local function adoptFormerId(cx: WindowCx)
+	local widgets = cx.settings:get("widgets")
+	local renamed = false
+	for _, w in (if type(widgets) == "table" then widgets else {}) do
+		if type(w) == "table" and type(w.id) == "string" and string.sub(w.id, 1, 19) == "codexbar-agentview/" then
+			w.id = "sterna/" .. string.sub(w.id, 20)
+			renamed = true
+		end
+	end
+	if renamed then
+		cx.settings:set("widgets", widgets)
+	end
+	for _, p in cx.session:panes() do
+		if p.block == "codexbar-agentview.dashboard" then
+			cx.layout:close(p.pane)
+		end
+	end
+end
+
 -- A timer rather than `window_start`: that hook fires once per window, not again after a plugin reload.
 tern.timer(0, function(cx)
 	if cx then
 		remember(cx, cx.session:focused())
+		local ok, err = pcall(adoptFormerId, cx)
+		if not ok then
+			tern.log.error("sterna: carrying over the former plugin id:", err)
+		end
 	end
 	poll(cx)
 end)
