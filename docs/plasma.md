@@ -97,6 +97,11 @@ which turns it into one meter per account
 
 ## Update
 
+Settings → **About** shows whether a newer release is out, or whether the
+checkout the widget was built from has moved ahead of it, and gives the command
+below with your checkout's and build folder's paths filled in. Run it from a
+terminal: it stops Plasma, and the widget with it.
+
 Stop Plasma before replacing the native plugin; `systemctl --user stop` waits
 for plasmashell to exit, `kquitapp6` does not:
 

@@ -166,5 +166,9 @@
             <label>Show sessions set aside in Tern (waitingfor): a marker on their agent rows and, in the panel, how many are back with you</label>
             <default>false</default>
         </entry>
+        <entry name="updateCheck" type="Bool">
+            <label>Check GitHub for newer Sterna and companion releases when Settings › About opens</label>
+            <default>true</default>
+        </entry>
     </group>
 </kcfg>

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Features
+
+- About lists each part of the setup that is out of date, with the command that updates it.
+
 ## 2.0.0 (2026-12-04)
 
 ### Breaking

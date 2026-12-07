@@ -342,6 +342,20 @@ extension says so once, in the first session that starts after the check.
 Turning off Settings › General › **Check for updates** stops both and deletes
 the saved answer.
 
+Settings › About also has an **Updates** list, in Tern and in the Plasma
+widget. It covers every part of the setup this machine has: the Tern plugin's
+checkout, the Plasma widget, the omp extension and the companion projects
+under [Works well with](#works-well-with), each asked about once a day in the
+same anonymous way. Each row shows the installed
+version and whether a newer release is out. An out-of-date row says what to do
+and has the command to copy. The Plasma widget also counts as out of date when
+the checkout it was built from is newer than the installed widget, as it is
+after Tern's Update moved that checkout. The omp extension runs from the
+Tern checkout or the Plasma package it links to, so it updates with that one,
+and open omp sessions need `/restart` to load it. The Plasma widget runs the
+same check when you open its About page, unless you untick **Check for
+updates** there.
+
 Settings › About › Version has **Update to 1.1.0**. It runs
 `git merge --ff-only v1.1.0` in the checkout and reloads the plugin, so run
 `/restart` in omp sessions that were already open. It refuses when the
