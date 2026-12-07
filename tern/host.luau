@@ -3875,10 +3875,12 @@ local function dockView(b: Block, now: number): Node
 		table.insert(hints, key("esc"))
 		table.insert(hints, ui.span(if b.filter ~= "" then "\u{a0}clear" else "\u{a0}close", "dim"))
 	end
-	-- A newer release: one quiet segment, beside Settings; it opens About on the update.
+	-- A newer release, or another part of the setup to update: one quiet segment, beside Settings;
+	-- it opens About on the update.
 	local newer = prefs.newerRelease()
-	if newer then
-		table.insert(segs, seg("update", newer .. " available", { icon = "download", tone = "accent", side = "right", priority = 6, actions = { click = "update_open" } }))
+	if newer or prefs.outdatedRow() then
+		table.insert(segs, seg("update", if newer then newer .. " available" else "Updates available",
+			{ icon = "download", tone = "accent", side = "right", priority = 6, actions = { click = "update_open" } }))
 	end
 	table.insert(segs, seg("settings", "Settings", { icon = "gear", side = "right", priority = 6, actions = { click = "settings" } }))
 	return ui.col({
@@ -4569,6 +4571,7 @@ for _, row in {
 	{ id = "updateCheck", page = "general", section = "Updates", label = "Check for updates",
 		hint = "Check GitHub once a day for a newer release. Nothing else is sent." },
 	-- prefs.updateRows fills these in from sterna_update.py's answer; the last two show only for a newer release.
+	-- It adds an Updates section after them, one row per other part of the setup.
 	{ id = "update.version", page = "about", section = "Version", label = "Sterna", hint = "", kind = "info" },
 	{ id = "update.apply", page = "about", section = "Version", label = "Update", hint = "", kind = "action", hidden = true },
 	{ id = "update.notes", page = "about", section = "Version", label = "Release notes", hint = "", kind = "action",
@@ -4717,10 +4720,10 @@ local function saveSetting(b: Settings, row: any, value: any): boolean
 			store.usageSwitched()
 		elseif name == "updateCheck" then
 			-- Off forgets the answer, so no footer or About row claims a release it no longer checks,
-			-- and drops the helper's cache, so no omp session announces one either.
+			-- and drops the helper's caches, so no omp session announces one either.
 			store.update, store.updateError = nil, nil
 			if not parsed then
-				pcall(tern.fs.remove, STATE_DIR .. "/update_check.json")
+				prefs.forgetUpdates()
 			end
 			prefs.checkUpdate()
 			prefs.updateRows()
@@ -4799,6 +4802,10 @@ local function activateSetting(b: Settings, row: any)
 	b.searching = false
 	if row.id == "update.apply" then
 		prefs.applyUpdate(b)
+	elseif row.command then
+		-- An Updates row's: the part's update command, to run in a terminal.
+		b.cx:copy(row.command)
+		b.cx:toast("info", "Update command copied", row.steps)
 	elseif row.kind == "action" then
 		-- Windows: explorer.exe exits 1 even when it opened the page.
 		local url = row.url or row.hint
@@ -4946,11 +4953,33 @@ end
 -- sterna_update.py check answers whether GitHub has a newer release and how this
 -- checkout gets there; its cache keeps every poller to one request a day.
 
--- The About row the footer's segment opens on: Update, or Version when the plan left
--- nothing to do there (hidden rows take no focus). Here, after SETTINGS_BY_ID: act()
--- comes before it in the chunk.
+-- The About row the footer's segment opens on: Update, Version when the plan left nothing to
+-- do there (hidden rows take no focus), or without a newer release the first outdated part's
+-- Updates row. Here, after SETTINGS_BY_ID: act() comes before it in the chunk.
 function prefs.updateFocus(): string
-	return if SETTINGS_BY_ID["update.apply"].hidden then "update.version" else "update.apply"
+	local outdated = prefs.outdatedRow()
+	return if not SETTINGS_BY_ID["update.apply"].hidden then "update.apply"
+		elseif outdated and not prefs.newerRelease() then outdated
+		else "update.version"
+end
+
+-- The first Updates row whose part needs the user's action, when the last check found one.
+function prefs.outdatedRow(): string?
+	for _, row in SETTINGS_ROWS do
+		if row.outdated then
+			return row.id
+		end
+	end
+	return nil
+end
+
+-- `sterna_update.py forget`: drops every update cache, once the check is off.
+function prefs.forgetUpdates()
+	python("sterna_update.py", { "forget" }, 30000, function(res)
+		if res.status ~= 0 then
+			tern.log.warn("sterna: forgetting the update check failed", firstLine(res.stderr))
+		end
+	end)
 end
 
 -- The newer release's version, when the last check found one.
@@ -4967,8 +4996,8 @@ function prefs.checkUpdate()
 	store.updateLoading = true
 	python("sterna_update.py", { "check" }, 90000, function(res)
 		store.updateLoading = false
-		if not setting("updateCheck") then -- turned off meanwhile: this check wrote the cache again
-			pcall(tern.fs.remove, STATE_DIR .. "/update_check.json")
+		if not setting("updateCheck") then -- turned off meanwhile: this check wrote the caches again
+			prefs.forgetUpdates()
 			return
 		end
 		local okj, data = pcall(tern.json.decode, res.stdout)
@@ -4986,6 +5015,7 @@ end
 
 -- About › Version from the last answer: the installed version and whether it is the
 -- latest; for a newer release, Update (or the command to copy) and its release notes.
+-- About › Updates: every other part the answer found, with its status, steps and link.
 function prefs.updateRows()
 	if store.version == nil then
 		local ok, text = pcall(tern.fs.read, tern.plugin.dir .. "/plugin.toml", 65536)
@@ -5019,6 +5049,47 @@ function prefs.updateRows()
 	notes.hidden = not newer
 	notes.url = if u and string.sub(str(u.url), 1, 19) == "https://github.com/" then str(u.url) else "https://github.com/materemias/sterna/releases"
 	notes.hint = notes.url
+	for i = #SETTINGS_ROWS, 1, -1 do
+		local row = SETTINGS_ROWS[i]
+		if row.component then
+			table.remove(SETTINGS_ROWS, i)
+			SETTINGS_BY_ID[row.id] = nil
+		end
+	end
+	local at = table.find(SETTINGS_ROWS, notes) :: number
+	local list = if u and type(val(u.components)) == "table" then u.components else {}
+	for _, c in list do
+		local id = if type(c) == "table" then str(c.id) else ""
+		-- The Tern plugin is this checkout: the Version rows above describe it.
+		if id == "tern" or not string.find(id, "^[%w._-]+$") then
+			continue
+		end
+		local name, current, steps, command, url = str(c.name), str(c.current), str(c.steps), str(c.command), str(c.url)
+		name = if name ~= "" then name else id
+		url = if string.sub(url, 1, 19) == "https://github.com/" then url else "https://github.com/materemias/sterna/releases"
+		local row: any = {
+			id = "component." .. id, component = id, page = "about", section = "Updates", kind = "action",
+			label = if current ~= "" then name .. " " .. current else name,
+			hint = str(c.status) .. (if steps ~= "" then " " .. steps else ""),
+			outdated = val(c.outdated) == true, steps = steps,
+		}
+		-- With a command, the button copies it and the link gets a row of its own.
+		if command ~= "" then
+			row.button, row.command = "Copy command", command
+		else
+			row.button, row.url = "Open GitHub", url
+		end
+		at += 1
+		table.insert(SETTINGS_ROWS, at, row)
+		SETTINGS_BY_ID[row.id] = row
+		if command ~= "" then
+			local link = { id = row.id .. ".link", component = id, page = "about", section = "Updates", kind = "action",
+				label = name .. " on GitHub", hint = url, url = url, button = "Open GitHub" }
+			at += 1
+			table.insert(SETTINGS_ROWS, at, link)
+			SETTINGS_BY_ID[link.id] = link
+		end
+	end
 end
 
 -- Update's activation: `update --apply`, then a plugin reload from the new files. When

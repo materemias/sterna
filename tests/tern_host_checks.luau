@@ -437,6 +437,13 @@ do (function()
 		local answer = {
 			current = "1.0.0", latest = "1.1.0", newer = true, url = "https://github.com/materemias/sterna/releases/tag/v1.1.0",
 			update = { possible = false, reason = "Branch master has commits v1.1.0 doesn't.", command = "git -C /x merge v1.1.0" },
+			components = {
+				{ id = "tern", name = "Tern plugin", current = "1.0.0", outdated = true, status = "1.1.0 is available.", steps = "", command = "", url = "https://github.com/materemias/sterna" },
+				{ id = "plasma", name = "Plasma widget", current = "1.0.0", latest = "1.1.0", outdated = true, status = "1.1.0 is available.",
+					steps = "Rebuild the widget.", command = "cmake --build /b", url = "https://github.com/materemias/sterna/releases/tag/v1.1.0" },
+				{ id = "omp", name = "omp extension", current = "1.0.0", outdated = false, status = "Up to date.", steps = "", command = "",
+					url = "https://github.com/materemias/sterna#omp" },
+			},
 		}
 		assert(fake.answer(runs[1], { stdout = fake.json(answer) }) == nil)
 		assert(prefs.newerRelease() == "1.1.0", "the footer's segment shows")
@@ -447,6 +454,22 @@ do (function()
 		-- Refused: activation copies the command and runs nothing.
 		prefs.event(s, { ev = "action", act = "open_github", value = "update.apply" })
 		assert(copied[1] == "git -C /x merge v1.1.0" and #fake.runsOf("sterna_update.py") == 1, tern.json.encode(copied))
+		-- Updates: every other part, its command to copy and its link; the Tern plugin is the Version rows.
+		local updates = settingsSections(s)[2]
+		assert(updates.title == "Updates" and #updates.rows == 3, tern.json.encode(updates))
+		assert(updates.rows[1].label == "Plasma widget 1.0.0" and updates.rows[1].hint == "1.1.0 is available. Rebuild the widget."
+			and updates.rows[1].control.label == "Copy command", tern.json.encode(updates.rows[1]))
+		assert(updates.rows[2].control.label == "Open GitHub" and updates.rows[3].label == "omp extension 1.0.0"
+			and updates.rows[3].control.label == "Open GitHub", tern.json.encode(updates.rows))
+		prefs.event(s, { ev = "action", act = "open_github", value = "component.plasma" })
+		assert(copied[2] == "cmake --build /b", tern.json.encode(copied))
+		prefs.event(s, { ev = "action", act = "open_github", value = "component.omp" })
+		assert(#fake.runsOf("https://github.com/materemias/sterna#omp") == 1, "opens the part's link")
+		-- Without a newer release, an outdated part still raises the footer's segment, opening on its row.
+		store.update.newer = false
+		prefs.updateRows()
+		assert(prefs.outdatedRow() == "component.plasma" and prefs.updateFocus() == "component.plasma", prefs.updateFocus())
+		store.update.newer = true
 		-- Possible: `update --apply`, a toast, then a reload unless Tern's own came first.
 		store.update.update = { possible = true, command = "git -C /x merge --ff-only v1.1.0" }
 		prefs.updateRows()
@@ -483,15 +506,14 @@ do (function()
 		fake.handlers.process_exit({ status = 0, stdout = fake.json({ ok = true, view = {} }) }, cx)
 		fake.handlers.process_exit({ status = 0, stdout = fake.json({ ok = true, updated = true, from = "1.0.0", to = "1.1.0" }) }, cx)
 		assert(#cx.toasts == count + 1 and cx.toasts[#cx.toasts][2] == "Updated to 1.1.0", tern.json.encode(cx.toasts))
-		-- Off: no check, the answer is forgotten and the helper's cache goes, for omp too.
-		local cache = STATE_DIR .. "/update_check.json"
-		fake.files[cache] = "{}"
+		-- Off: no check, the answer is forgotten and the helper's caches go, for omp too.
 		saveSetting(s, SETTINGS_BY_ID.updateCheck, false)
-		assert(fake.files[cache] == nil, "the cache is removed")
-		assert(prefs.newerRelease() == nil and versionRows()[1].hint == "The update check is off: General › Updates.", tern.json.encode(versionRows()))
+		runs = fake.runsOf("sterna_update.py")
+		assert(fake.has(runs[#runs].argv, "forget"), "the caches are forgotten")
+		assert(prefs.newerRelease() == nil and prefs.outdatedRow() == nil and versionRows()[1].hint == "The update check is off: General › Updates.", tern.json.encode(versionRows()))
 		store.updateLoading = false
 		prefs.checkUpdate()
-		assert(#fake.runsOf("sterna_update.py") == 4, "off runs no check")
+		assert(#fake.runsOf("sterna_update.py") == #runs, "off runs no check")
 		store.writeSetting("updateCheck", nil)
 	end)
 

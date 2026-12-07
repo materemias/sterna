@@ -1226,9 +1226,9 @@ function readMenu() {
 }
 const MENU = readMenu();
 
-/** This checkout: its Tern plugin's manifest names the installed version. */
+/** This copy: a Tern checkout (its plugin's manifest names the version) or a Plasma package (its metadata.json does). */
 const CHECKOUT = path.resolve(SCRIPTS, "..", "..");
-/** sterna_update.py's cache of GitHub's latest release; Tern refreshes it while its update check is on. */
+/** sterna_update.py's cache of GitHub's latest release; Tern and the Plasma widget refresh it while their update check is on. */
 const UPDATE_FILE = path.join(STATE_DIR, "update_check.json");
 /** An older answer means nothing checks any more (the update check is off): it says nothing. */
 const UPDATE_STALE_MS = 2 * 86_400_000;
@@ -1245,8 +1245,16 @@ function semver(text): number[] | undefined {
  */
 export function updateNotice(now = Date.now()): string | undefined {
 	try {
-		const manifest = fs.readFileSync(path.join(CHECKOUT, "tern", "plugin.toml"), "utf8").split(/^\s*\[/m)[0];
-		const current = semver(/^version\s*=\s*"([^"]*)"/m.exec(manifest)?.[1]);
+		let current: number[] | undefined;
+		let plasma = false;
+		try {
+			const manifest = fs.readFileSync(path.join(CHECKOUT, "tern", "plugin.toml"), "utf8").split(/^\s*\[/m)[0];
+			current = semver(/^version\s*=\s*"([^"]*)"/m.exec(manifest)?.[1]);
+		} catch {
+			// No Tern plugin here: the Plasma package, which its own About updates.
+			current = semver(JSON.parse(fs.readFileSync(path.join(CHECKOUT, "metadata.json"), "utf8"))?.KPlugin?.Version);
+			plasma = true;
+		}
 		const check = JSON.parse(fs.readFileSync(UPDATE_FILE, "utf8"));
 		const latest = semver(check?.latest);
 		const fresh = typeof check?.checkedAt === "number" && now - check.checkedAt * 1000 < UPDATE_STALE_MS;
@@ -1262,6 +1270,7 @@ export function updateNotice(now = Date.now()): string | undefined {
 				if (name.startsWith("update_announced-") && name !== marker) fs.rmSync(path.join(STATE_DIR, name), { force: true });
 			}
 		} catch {}
+		if (plasma) return `Sterna ${version} is out: update the Plasma widget from its Settings › About`;
 		// As shlex.quote (sterna_update.py's commands); cmd.exe and PowerShell take double quotes.
 		const safe = WINDOWS ? /^[\w@%+=:,./\\-]+$/ : /^[\w@%+=:,./-]+$/;
 		const where = safe.test(CHECKOUT) ? CHECKOUT : WINDOWS ? `"${CHECKOUT}"` : `'${CHECKOUT.replaceAll("'", "'\\''")}'`;
