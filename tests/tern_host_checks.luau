@@ -380,6 +380,22 @@ do (function()
 		assert(store.usageError == "boom", "got " .. tostring(store.usageError))
 	end)
 
+	check("waitingPeek: the selected row lists what is on you, with the start of the agent's reply", function()
+		fresh("d1")
+		local reply = "Fixed the nit. " .. string.rep("q", 900)
+		local r = { session = "s1", note = "retry", waits = {}, on_you = {
+			{ id = "w1", mark = "! ", label = "PR 42 review", text = "approved by alice", report = reply },
+			{ id = "w2", mark = "! ", label = "nightly job", text = "exited 0" },
+		} }
+		local shown = fake.text(waitingPeek(fakeBlock(), r, 0))
+		for _, want in { "On you", "approved by alice", "nightly job", "exited 0", "Fixed the nit." } do
+			assert(shown:find(want, 1, true), want .. " missing from:\n" .. shown)
+		end
+		assert(not shown:find(string.rep("q", 900), 1, true), "the reply is shown whole")
+		r.on_you = {}
+		assert(not fake.text(waitingPeek(fakeBlock(), r, 0)):find("On you", 1, true), "an empty On you block")
+	end)
+
 	check("prefs: the About page lists companions once the helper answers, read again on each open", function()
 		fresh("d1")
 		store.companionsLoading = false

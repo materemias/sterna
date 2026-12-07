@@ -10,7 +10,7 @@ do
 	local NULL = setmetatable({}, { __tostring = function()
 		return "null"
 	end })
-	-- What no check reads (ui nodes, commands, chrome): indexing, calling or
+	-- What no check reads (commands, chrome): indexing, calling or
 	-- assigning to it does nothing and gives itself.
 	local any
 	any = setmetatable({}, {
@@ -191,7 +191,12 @@ do
 		now = function(): number
 			return 0
 		end,
-		ui = any,
+		-- Records each node, { ui = name, args = { … } }, so checks can read what a view shows (fake.text).
+		ui = setmetatable({}, { __index = function(_, name: string)
+			return function(...)
+				return { ui = name, args = { ... } }
+			end
+		end }),
 	}, {
 		__index = function()
 			return any
@@ -202,6 +207,22 @@ do
 	local checks: { { name: string, fn: () -> () } } = {}
 	function check(name: string, fn: () -> ())
 		table.insert(checks, { name = name, fn = fn })
+	end
+	-- Every string a node built by the fake ui holds, one per line.
+	function fake.text(node: any): string
+		local out, seen = {}, {}
+		local function walk(v: any)
+			if type(v) == "string" then
+				table.insert(out, v)
+			elseif type(v) == "table" and v ~= any and not seen[v] then
+				seen[v] = true
+				for _, x in v do
+					walk(x)
+				end
+			end
+		end
+		walk(node)
+		return table.concat(out, "\n")
 	end
 	function fake.runChecks()
 		for _, c in checks do
