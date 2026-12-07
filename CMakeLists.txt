@@ -13,6 +13,15 @@ add_library(sternaprocess MODULE
 )
 target_link_libraries(sternaprocess PRIVATE Qt6::Core Qt6::Qml)
 
+# The package records the checkout and build folder it came from: the widget's
+# About page names them in its update command. JSON-escaped.
+foreach(dir SOURCE BINARY)
+    string(REPLACE "\\" "\\\\" escaped "${CMAKE_${dir}_DIR}")
+    string(REPLACE "\"" "\\\"" sterna_${dir}_json "${escaped}")
+endforeach()
+file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/build.json"
+    CONTENT "{\"source\": \"@sterna_SOURCE_json@\", \"build\": \"@sterna_BINARY_json@\"}\n" @ONLY)
+
 # Refresh the complete package on every build, including removed QML/scripts.
 # Keep the compiled plugin outside staging so refreshing cannot delete it.
 set(package_dir "${CMAKE_BINARY_DIR}/package")
@@ -26,6 +35,8 @@ add_custom_target(package ALL
         "${package_dir}/"
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_SOURCE_DIR}/contents" "${package_dir}/contents"
+    COMMAND ${CMAKE_COMMAND} -E copy
+        "${CMAKE_BINARY_DIR}/build.json" "${package_dir}/contents/"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${package_dir}/omp-extension"
     COMMAND ${CMAKE_COMMAND} -E copy
         "${CMAKE_SOURCE_DIR}/omp-extension/waitingfor.ts"

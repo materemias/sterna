@@ -124,6 +124,19 @@ class CompanionStatusTests(unittest.TestCase):
         self.assertEqual([row["id"] for row in rows], ["tern-awui", "omp-stretch", "omp-compact"])
         self.assertTrue(all(row["url"].startswith("https://github.com/") and row["benefit"] for row in rows))
 
+    def test_installs_name_each_copy_and_its_version(self) -> None:
+        self.assertEqual(companions.installs(), [])
+        (self.omp_plugins / "installed_plugins.json").write_text(json.dumps({"version": 2, "plugins": {
+            "omp-compact@arksdev": [{"scope": "user", "version": "3.0.2", "installPath": str(self.home / "cache")}]}}))
+        # Only the Tern half of omp-stretch, a copy Tern installed.
+        (self.tern_plugins / "omp-stretch").mkdir()
+        (self.tern_plugins / "omp-stretch" / "plugin.toml").write_text('id = "omp-stretch"\nversion = "0.9.1"\n')
+        found = {row["id"]: (row["kind"], row["root"], row["version"]) for row in companions.installs()}
+        self.assertEqual(found, {
+            "omp-stretch": ("tern", self.tern_plugins / "omp-stretch", "0.9.1"),
+            "omp-compact": ("marketplace", self.home / "cache", "3.0.2"),
+        })
+
 
 if __name__ == "__main__":
     unittest.main()

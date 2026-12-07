@@ -24,7 +24,8 @@ RELEASE = {"tag_name": "v1.1.0", "html_url": "https://github.com/materemias/ster
 
 
 class Scratch(unittest.TestCase):
-    """A state directory, a git without the user's configuration, and no request to GitHub."""
+    """A state directory, a git without the user's configuration, no request to GitHub, and none
+    of the user's Tern, omp or Plasma folders: every part a test finds is one it made."""
 
     def setUp(self) -> None:
         scratch = tempfile.TemporaryDirectory()
@@ -33,13 +34,23 @@ class Scratch(unittest.TestCase):
         (self.root / "gitconfig").write_text("[user]\n\tname = t\n\temail = t@example.invalid\n")
         self.answer = self.root / "latest.json"
         self.answer.write_text(json.dumps(RELEASE))
+        self.agent = self.root / "omp" / "agent"
+        self.tern_plugins = self.root / "tern-config" / "plugins"
         env = {
             "XDG_STATE_HOME": str(self.root / "state"), "GIT_CONFIG_GLOBAL": str(self.root / "gitconfig"),
             "GIT_CONFIG_NOSYSTEM": "1", update.URL_ENV: self.answer.as_uri(),
+            "HOME": str(self.root), "USERPROFILE": str(self.root), "XDG_DATA_HOME": str(self.root / "data"),
+            "PI_CODING_AGENT_DIR": str(self.agent), "TERN_CONFIG_DIR": str(self.root / "tern-config"),
+            # No such program: the plugin folder is TERN_CONFIG_DIR's, never the real Tern's.
+            "TERN_EXE": str(self.root / "no-tern"),
         }
-        patch = mock.patch.dict(os.environ, env)
-        patch.start()
-        self.addCleanup(patch.stop)
+        for patch in (mock.patch.dict(os.environ, env),
+                      mock.patch.object(update, "SYSTEM_PLASMOIDS", self.root / "usr" / "plasmoids"),
+                      mock.patch.object(update.companions, "DATA_DIR", self.root / "data")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        for name in ("PI_CONFIG_DIR", "OMP_AGENT_DIR"):
+            os.environ.pop(name, None)
         self.state = self.root / "state" / "sterna"
 
 
@@ -139,6 +150,16 @@ class CacheTests(Scratch):
             again = self.release(1000 + update.SUCCESS_TTL + update.FAILURE_TTL)
         self.assertEqual((again["latest"], "error" in again), ("1.2.0", False))
 
+    def test_forget_deletes_every_cached_answer(self) -> None:
+        stretch = self.root / "stretch.json"
+        stretch.write_text(json.dumps({**RELEASE, "tag_name": "v0.9.3"}))
+        with mock.patch.dict(os.environ, {f"{update.URL_ENV}_OMP_STRETCH": stretch.as_uri()}), update.held_lock():
+            self.assertEqual(update.latest_release(repository="omp-stretch")[0]["latest"], "0.9.3")
+            update.latest_release()
+        (self.state / "agents.json").write_text("{}")
+        self.assertEqual(update.forget(), (0, {"ok": True, "removed": ["update_check.json", "update_check_omp-stretch.json"]}))
+        self.assertEqual(sorted(path.name for path in self.state.iterdir()), ["agents.json", "update_check.lock"])
+
     def test_a_clock_set_back_asks_again(self) -> None:
         self.release(5000)
         with mock.patch.object(update, "fetch_latest", wraps=update.fetch_latest) as fetch:
@@ -174,7 +195,7 @@ def git(cwd: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True).stdout.strip()
 
 
-class UpdateTests(Scratch):
+class Clone(Scratch):
     """A clone at v1.0.0 of an origin that has v1.1.0."""
 
     def setUp(self) -> None:
@@ -205,6 +226,10 @@ class UpdateTests(Scratch):
 
     def apply(self) -> tuple[int, dict]:
         return update.apply_update(self.clone)
+
+
+class UpdateTests(Clone):
+    """Updating the running checkout."""
 
     def test_a_clean_branch_fast_forwards_to_the_release(self) -> None:
         found = update.status(checkout=self.clone)
@@ -276,6 +301,155 @@ class UpdateTests(Scratch):
         self.assertEqual((found["newer"], found["update"]["possible"]), (False, False))
         code, answer = self.apply()
         self.assertEqual((code, answer["error"]), (1, "1.0.0 is the latest release."))
+
+
+class PartsTests(Clone):
+    """The parts of a setup `check` lists, each built here from the clone."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.package = self.root / "data" / "plasma" / "plasmoids" / update.APPLET_ID
+
+    def parts(self, checkout: Path | None = None) -> dict[str, dict]:
+        return {row["id"]: row for row in update.status(checkout=checkout or self.clone)["components"]}
+
+    def widget(self, version: str, built_from: Path | None = None) -> None:
+        (self.package / "contents").mkdir(parents=True, exist_ok=True)
+        (self.package / "metadata.json").write_text(json.dumps({"KPlugin": {"Id": update.APPLET_ID, "Version": version}}))
+        if built_from is not None:
+            (self.package / "contents" / "build.json").write_text(
+                json.dumps({"source": str(built_from), "build": str(self.root / "build")}))
+
+    def link_tern(self) -> None:
+        self.tern_plugins.mkdir(parents=True, exist_ok=True)
+        (self.tern_plugins / "sterna.path").write_text(f"{self.clone / 'tern'}\n")
+
+    def test_a_widget_package_has_its_version_in_metadata_and_never_updates_itself(self) -> None:
+        self.widget("1.0.0")
+        self.assertEqual(update.installed_version(self.package), "1.0.0")
+        found = update.status(checkout=self.package)
+        self.assertEqual((found["current"], found["newer"], found["update"]["possible"]), ("1.0.0", True, False))
+        code, answer = update.apply_update(self.package)
+        self.assertEqual((code, answer["ok"]), (1, False))
+        self.assertIn("doesn't update itself", answer["error"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the Plasma widget is Linux only")
+    def test_a_widget_behind_the_release_moves_its_checkout_then_rebuilds(self) -> None:
+        self.widget("1.0.0", built_from=self.clone)
+        with mock.patch.object(update, "_git", wraps=update._git) as run:
+            widget = self.parts()["plasma"]
+        # The running clone is the widget's checkout too: its tag is fetched once.
+        self.assertEqual([call.args[1] for call in run.call_args_list].count("fetch"), 1)
+        self.assertEqual((widget["current"], widget["latest"], widget["outdated"]), ("1.0.0", "1.1.0", True))
+        command = widget["command"]
+        self.assertTrue(command.startswith(f"git -C {self.clone} fetch --tags origin && "), command)
+        self.assertIn(f"merge --ff-only v1.1.0 && cmake -S {self.clone} -B {self.root / 'build'} && ", command)
+        self.assertIn(f"&& kpackagetool6 -t Plasma/Applet -u {self.root / 'build' / 'package'}; ", command)
+        # Plasma starts again whether or not installing worked.
+        self.assertTrue(command.endswith("; systemctl --user start plasma-plasmashell.service"), command)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the Plasma widget is Linux only")
+    def test_a_widget_behind_its_checkout_only_rebuilds(self) -> None:
+        git(self.clone, "reset", "-q", "--hard", "origin/master")
+        self.answer.write_text(json.dumps({**RELEASE, "tag_name": "v1.0.0"}))
+        self.widget("1.0.0", built_from=self.clone)
+        widget = self.parts()["plasma"]
+        self.assertEqual((widget["outdated"], widget["status"]), (True, "Its checkout has 1.1.0: rebuild to install it."))
+        self.assertTrue(widget["command"].startswith(f"cmake -S {self.clone} "), widget["command"])
+        self.assertNotIn("git ", widget["command"])
+        # Built from the checkout as it is, nothing to do.
+        self.widget("1.1.0")
+        self.assertEqual(self.parts()["plasma"]["outdated"], False)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the Plasma widget is Linux only")
+    def test_a_widget_that_records_no_checkout_uses_the_tern_plugins(self) -> None:
+        self.link_tern()
+        self.widget("1.0.0")
+        widget = self.parts()["plasma"]
+        self.assertTrue(widget["outdated"])
+        self.assertIn("uses the Tern plugin's checkout", widget["steps"])
+        self.assertTrue(widget["command"].startswith(f"git -C {self.clone} fetch --tags origin && "), widget["command"])
+        self.assertIn(f"&& cmake -S {self.clone} -B {self.clone / 'build'} && ", widget["command"])
+        # Its recorded checkout gone, and the Tern plugin's already at the release: a rebuild alone.
+        git(self.clone, "reset", "-q", "--hard", "origin/master")
+        self.widget("1.0.0", built_from=self.root / "moved-away")
+        widget = self.parts()["plasma"]
+        self.assertIn("moved-away", widget["steps"])
+        self.assertTrue(widget["command"].startswith(f"cmake -S {self.clone} -B {self.clone / 'build'} "), widget["command"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the Plasma widget is Linux only")
+    def test_a_widget_without_any_checkout_builds_a_fresh_clone(self) -> None:
+        self.widget("1.0.0", built_from=self.root / "moved-away")
+        widget = self.parts()["plasma"]
+        self.assertTrue(widget["outdated"])
+        self.assertIn("moved-away", widget["steps"])
+        self.assertTrue(widget["command"].startswith(f"git clone --branch v1.1.0 {update.CLONE_URL} sterna && "))
+
+    def link_omp_extension(self, target: Path) -> None:
+        link = self.agent / "extensions" / update.install_integration.OMP_EXTENSION_NAME
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if os.name == "nt":
+            link.write_text(update.install_integration._omp_loader(target), encoding="utf-8")
+        else:
+            link.symlink_to(target)
+
+    def test_the_omp_extension_follows_the_tern_checkout(self) -> None:
+        extension = self.clone / "omp-extension" / "waitingfor.ts"
+        extension.parent.mkdir()
+        extension.write_text("export default function () {}\n")
+        self.link_tern()
+        self.link_omp_extension(extension)
+        parts = self.parts()
+        self.assertEqual(list(parts), ["tern", "omp"])
+        self.assertEqual((parts["tern"]["current"], parts["tern"]["outdated"]), ("1.0.0", True))
+        self.assertIn("merge --ff-only v1.1.0", parts["tern"]["command"])
+        extension_part = parts["omp"]
+        self.assertEqual((extension_part["current"], extension_part["outdated"], extension_part["command"]),
+                         ("1.0.0", True, ""))
+        self.assertIn("updating the Tern plugin updates it", extension_part["steps"])
+        self.assertIn("/restart", extension_part["steps"])
+
+    def test_a_broken_omp_extension_link_says_how_to_reinstall_it(self) -> None:
+        self.answer.write_text(json.dumps({**RELEASE, "tag_name": "v1.0.0"}))
+        gone = self.root / "gone" / "omp-extension" / "waitingfor.ts"
+        self.link_omp_extension(gone)
+        extension_part = self.parts()["omp"]
+        self.assertEqual((extension_part["outdated"], extension_part["status"]), (True, f"Broken link to {gone}."))
+        self.assertIn("Sterna: Install omp extension", extension_part["steps"])
+        self.assertIn("Settings › Agents › Install", extension_part["steps"])
+        self.assertTrue(extension_part["command"].endswith(" --omp-extension"), extension_part["command"])
+
+    def companion_checkout(self, name: str, tag: str, entry: str) -> Path:
+        repository = self.root / "code" / name
+        (repository / entry).parent.mkdir(parents=True, exist_ok=True)
+        (repository / entry).write_text("export {}\n")
+        git(self.root, "init", "-q", "-b", "master", str(repository))
+        git(repository, "add", "-A")
+        git(repository, "commit", "-q", "-m", tag)
+        git(repository, "tag", tag)
+        return repository
+
+    def test_a_companion_checkout_behind_its_release(self) -> None:
+        stretch = self.companion_checkout("omp-stretch", "v0.9.0", "stretch.ts")
+        awui = self.companion_checkout("tern-awui", "v0.15.1", "tern-plugin/plugin.toml")
+        self.agent.mkdir(parents=True)
+        (self.agent / "settings.json").write_text(json.dumps({"extensions": [str(stretch / "stretch.ts")]}))
+        self.tern_plugins.mkdir(parents=True)
+        (self.tern_plugins / "tern-awui.path").write_text(f"{awui / 'tern-plugin'}\n")
+        for name, tag in (("omp-stretch", "v0.9.3"), ("tern-awui", "v0.15.1")):
+            answer = self.root / f"{name}.json"
+            answer.write_text(json.dumps({"tag_name": tag, "html_url": f"https://github.com/x/{name}/releases/tag/{tag}"}))
+            os.environ[f"{update.URL_ENV}_{name.upper().replace('-', '_')}"] = answer.as_uri()
+        parts = self.parts()
+        self.assertEqual(list(parts), ["tern-awui", "omp-stretch"])
+        behind = parts["omp-stretch"]
+        self.assertEqual((behind["current"], behind["latest"], behind["outdated"], behind["companion"]),
+                         ("0.9.0", "0.9.3", True, True))
+        self.assertEqual(behind["command"], f"git -C {update._quote(stretch)} pull --ff-only")
+        self.assertEqual(behind["url"], "https://github.com/materemias/omp-stretch#updates")
+        current = parts["tern-awui"]
+        self.assertEqual((current["current"], current["outdated"], current["command"]), ("0.15.1", False, ""))
+        self.assertTrue((self.state / "update_check_omp-stretch.json").is_file())
 
 
 FAKE_TERN = '''import json, os, re, sys
@@ -377,7 +551,7 @@ class CommandLineTests(Scratch):
         self.assertEqual(done.returncode, 0, done.stderr)
         answer = json.loads(done.stdout)
         self.assertEqual((answer["latest"], answer["newer"]), ("0.0.1", False))
-        self.assertEqual(set(answer) - {"error"}, {"current", "latest", "newer", "url", "checkedAt", "update"})
+        self.assertEqual(set(answer) - {"error"}, {"current", "latest", "newer", "url", "checkedAt", "update", "components"})
         self.assertTrue((self.state / update.CACHE_NAME).is_file())
 
 
