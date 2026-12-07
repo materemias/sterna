@@ -37,6 +37,7 @@ LETTERS = {"failures": "F", "errors": "E", "unexpectedSuccesses": "u", "skipped"
 WORDS = {"failures": "FAIL", "errors": "ERROR", "unexpectedSuccesses": "unexpected success", "skipped": "skipped",
          "expectedFailures": "expected failure"}
 FAILING = ("failures", "errors", "unexpectedSuccesses")
+BUDGET_SECONDS = 2.0
 
 
 def _tests(suite: unittest.TestSuite):
@@ -164,6 +165,12 @@ def main(argv: list[str]) -> int:
     if args.durations > 0:
         print(f"\nSlowest {min(args.durations, len(timed))} tests:")
         for name, seconds in sorted(timed.items(), key=lambda item: -item[1])[:args.durations]:
+            print(f"{seconds:8.2f}s  {name}")
+    # The slowest test sets the run's wall time.
+    slow = sorted(((s, n) for n, s in timed.items() if s > BUDGET_SECONDS), reverse=True)
+    if slow:
+        print(f"\nOver the {BUDGET_SECONDS:g} s budget per test (split or speed these up):")
+        for seconds, name in slow:
             print(f"{seconds:8.2f}s  {name}")
     # A full run drops tests that no longer exist; a narrowed one keeps the others' times.
     if not args.names and not load_errors:
