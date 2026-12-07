@@ -871,6 +871,14 @@ class ClaudeAccountTests(IsolatedUsageTestCase):
         self.assertEqual((free["secondary"]["windowMinutes"], free["secondary"]["usedPercent"]),
                          (43200, 10))
 
+    def test_cli_codex_spark_windows_are_dropped(self) -> None:
+        windows = [{"id": "codex-spark-primary", "title": "Spark", "window": {"usedPercent": 40}},
+                   {"id": "codex-review", "title": "Review", "window": {"usedPercent": 5}}]
+        codex = fetch._normalize_record("codex", {"usage": {"extraRateWindows": windows}})
+        claude = fetch._normalize_record("claude", {"usage": {"extraRateWindows": windows}})
+        self.assertEqual([w["id"] for w in codex["extraRateWindows"]], ["codex-review"])
+        self.assertEqual(len(claude["extraRateWindows"]), 2)
+
     def test_meridian_without_profiles_serves_the_local_login_as_default(self) -> None:
         self.login(".claude", email="local@example.com", plan=("max", "default_claude_max_20x"))
         responses = {
