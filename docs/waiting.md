@@ -181,7 +181,9 @@ before anything relies on it. With `!` you give the command yourself:
 ```
 
 Deploys, long jobs on another machine, a file appearing, an endpoint coming
-back: anything a command can tell.
+back: anything a command can tell. A command that fails, exiting nonzero with
+an error on stderr, isn't "not yet": its first failure, or 5 in a row once it
+has worked, brings the wait back to you.
 
 ### A repeat
 

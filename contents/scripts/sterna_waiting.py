@@ -24,12 +24,14 @@ import os
 import random
 import re
 import shlex
+import shutil
 import signal
 import socket
 import sqlite3
 import subprocess
 import sys
 import time
+import tempfile
 import traceback
 import uuid
 from collections.abc import Callable
@@ -158,7 +160,7 @@ KINDS = ("time", "command", "job", "pr", "release", "something", "later", "repea
 KIND_OPTIONS = {
     "time": {"at", "in_"},
     # `describe`: the agent writes the argv from these words (`write-check`).
-    "command": {"argv", "describe", "interval", "predicate"},
+    "command": {"argv", "describe", "interval", "predicate", "expect_hit", "expect_miss", "tests"},
     "job": {"close_on_success"},
     "pr": {"pr", "repo", "number", "until", "bots"},
     "release": {"repo", "interval"},
@@ -1467,13 +1469,16 @@ def _check_instruction(description: str) -> str:
     """The prompt that asks the session's agent to write a described check."""
     return "\n".join((
         f'I want to wait until this holds: "{description}".',
-        "Write a command that exits 0 exactly when it holds and non-zero otherwise. It runs without a shell, as an argv; "
+        "Write a command that exits 0 exactly when it holds and non-zero otherwise, silently; when it can't tell"
+        " (auth, network, a missing account), it prints why on stderr and exits non-zero, so the check fails"
+        " instead of waiting forever. It runs without a shell, as an argv; "
         + ("use powershell -NoProfile -Command '…' only when it needs pipes, and end it with"
            " `if (…) { exit 0 } else { exit 1 }`: a pipeline that matches nothing still exits 0."
            if state_paths.WINDOWS
            else "use sh -c '…' only when it needs pipes."),
-        "Run it once now and show me its exit code and output.",
-        "Then call the waitingfor tool with action add, kind command and argv, and nothing else: the label, the interval and the rest come from my /wait check.",
+        "Run it once now against a case known to hold, then as it is, and show me both exit codes and outputs.",
+        "Then call the waitingfor tool with action add, kind command and argv, and nothing else but, for a script,"
+        " tests with a hit, a miss and an error case: the label, the interval and the rest come from my /wait check.",
     ))
 
 
@@ -1604,6 +1609,10 @@ def _new_wait(state: dict, now: datetime, daemon: str | None = None, **fields: o
         # A babysit step whose PR the agent rebases when it can't merge as it
         # stands, and the head its last rebase turn left (`_queue_rebase`).
         "rebase": False, "rebase_head": None,
+        # A command check ran without an error since it was armed or retried;
+        # until then one error needs the user (`_apply_command`). Waits from
+        # before it have none and have been checked: read it with `.get`.
+        "checked": False,
     }
     wait.update(fields)
     if wait.get("kind") == "job":
@@ -2311,7 +2320,7 @@ def _json_path(data: object, path: str) -> tuple[bool, object]:
     return True, data
 
 
-def _run_argv(argv: list[str], cwd: str | None) -> tuple[int | None, str, str]:
+def _run_argv(argv: list[str], cwd: str | None, env: dict[str, str] | None = None) -> tuple[int | None, str, str]:
     """(exit code, stdout, detail); no shell, and a timeout kills the whole group.
     `detail` is the error without an exit code, else stderr's last line."""
     group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if state_paths.WINDOWS
@@ -2319,7 +2328,7 @@ def _run_argv(argv: list[str], cwd: str | None) -> tuple[int | None, str, str]:
     try:
         process = subprocess.Popen(
             argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, errors="replace", cwd=cwd, **group,
+            stderr=subprocess.PIPE, text=True, errors="replace", cwd=cwd, env=env, **group,
         )
     except (OSError, ValueError) as error:
         # Windows' error for a missing cwd (WinError 267) names no folder.
@@ -2378,15 +2387,16 @@ def _kill_group(process: subprocess.Popen, job: int | None = None) -> None:
 
 
 def _predicate(predicate: str, code: int, stdout: str, stderr: str = "") -> tuple[bool, str]:
-    """(holds, error). A nonzero exit is "not yet" for `exit0`, and for a regex
-    when it is silent (`grep` exits 1 on a miss); one that also wrote to stderr
-    failed. JSON from a failed command can't be judged.
+    """(holds, error). A command that exits nonzero and writes to stderr
+    failed, whatever the predicate. A silent nonzero exit is "not yet" for
+    `exit0` and for a regex (`grep` exits 1 on a miss); JSON from a failed
+    command can't be judged.
     A regex reads stdout like `grep`: `^` and `$` anchor at every line."""
+    if code != 0 and stderr:
+        return False, f"exit {code}"
     if predicate == "exit0":
         return code == 0, ""
     if predicate.startswith("stdout_regex:"):
-        if code != 0 and stderr:
-            return False, f"exit {code}"
         return re.search(predicate.partition(":")[2], stdout, re.MULTILINE) is not None, ""
     if code != 0:
         return False, f"exit {code}"
@@ -2414,11 +2424,14 @@ def _json_equal(actual: object, expected: object) -> bool:
     return not isinstance(actual, (dict, list)) and actual == expected
 
 
-def _run_command(condition: dict) -> dict:
+def _run_command(condition: dict, env: dict[str, str] | None = None) -> dict:
     cwd = condition.get("cwd")
     if not isinstance(cwd, str) or not cwd or not os.path.isabs(cwd):
         return {"holds": False, "error": "Command cwd is not a saved absolute directory; recreate this wait"}
-    code, stdout, detail = _run_argv(condition["argv"], cwd)
+    return _judge_command(condition, *_run_argv(condition["argv"], cwd, env))
+
+
+def _judge_command(condition: dict, code: int | None, stdout: str, detail: str) -> dict:
     # A release check asks GitHub: a network or rate-limit failure passes.
     release = condition["predicate"] == "changed" and bool(condition.get("repo"))
     if code is None:
@@ -2439,6 +2452,155 @@ def _run_command(condition: dict) -> dict:
         }
     holds, error = _predicate(condition["predicate"], code, stdout, detail)
     return {"holds": holds, "error": f"{error}: {detail}" if error and detail else error}
+
+
+# The programs that run code of their own, a check's script; `python3.12` too.
+SCRIPT_RUNNERS = frozenset({
+    "sh", "bash", "zsh", "dash", "ksh", "fish", "node", "bun", "deno", "perl", "ruby", "php",
+    "uv", "uvx", "npx", "pwsh", "powershell", "cmd",
+})
+CHECK_OUTCOMES = ("hit", "miss", "error")
+CHECK_CASE_KEYS = {"name", "expect", "stubs", "env", "argv", "baseline"}
+
+
+def _is_script(argv: list[str], cwd: str) -> bool:
+    """The check runs a script, not one program: an interpreter, a file that
+    starts with `#!`, a Windows script, or a pipeline in `WINDOWS_SHELL`."""
+    line = _windows_command(argv)
+    if line is not None:
+        return bool(re.search(r"[|;\n]|&&", line))
+    name = os.path.basename(argv[0]).lower().removesuffix(".exe")
+    if name in SCRIPT_RUNNERS or re.fullmatch(r"(python|pypy)[\d.]*", name):
+        return True
+    if name.endswith((".cmd", ".bat", ".ps1", ".sh", ".py")):
+        return True
+    path = argv[0] if os.path.dirname(argv[0]) else shutil.which(argv[0])
+    if path is None:
+        return False
+    try:
+        with open(os.path.join(cwd, os.path.expanduser(path)), "rb") as file:
+            return file.read(2) == b"#!"
+    except OSError:
+        return False
+
+
+def _parse_check_tests(text: str | None, predicate: str) -> list[dict]:
+    """--tests: a JSON array of cases, each {expect: hit|miss|error, stubs?,
+    env?, argv?, baseline?, name?}. A stub is a fake program on PATH:
+    {name: {stdout, stderr, exit}}. `changed` judges hit and miss against a
+    case's baseline."""
+    if text is None:
+        return []
+    try:
+        cases = json.loads(text)
+    except ValueError:
+        raise BadInput("--tests needs a JSON array of test cases") from None
+    if not isinstance(cases, list) or not cases:
+        raise BadInput("--tests needs a JSON array of test cases")
+    for case in cases:
+        if not isinstance(case, dict) or case.get("expect") not in CHECK_OUTCOMES:
+            raise BadInput(f"each test case needs expect: hit, miss or error, not {json.dumps(case)[:200]}")
+        unknown = set(case) - CHECK_CASE_KEYS
+        if unknown:
+            raise BadInput(f"unknown test case keys: {', '.join(sorted(unknown))}")
+        stubs = case.get("stubs", {})
+        if not isinstance(stubs, dict) or not all(
+            isinstance(name, str) and re.fullmatch(r"\w[\w.+-]*", name) and _valid_stub(spec)
+            for name, spec in stubs.items()
+        ):
+            raise BadInput("test stubs map a program name to {stdout, stderr, exit}")
+        env = case.get("env", {})
+        if not isinstance(env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
+            raise BadInput("a test case's env maps names to strings")
+        if "argv" in case:
+            _check_argv(case["argv"])
+        if not isinstance(case.get("name", ""), str):
+            raise BadInput("a test case's name is a string")
+        baseline = case.get("baseline")
+        if predicate == "changed" and case["expect"] != "error" and not isinstance(baseline, str):
+            raise BadInput("a changed check's hit or miss case needs baseline: the output it compares with")
+    return cases
+
+
+def _valid_stub(spec: object) -> bool:
+    return (
+        isinstance(spec, dict) and not set(spec) - {"stdout", "stderr", "exit"}
+        and isinstance(spec.get("stdout", ""), str) and isinstance(spec.get("stderr", ""), str)
+        and type(spec.get("exit", 0)) is int
+    )
+
+
+def _write_stub(folder: Path, name: str, spec: dict) -> None:
+    (folder / f"{name}.out").write_text(spec.get("stdout", ""), encoding="utf-8")
+    (folder / f"{name}.err").write_text(spec.get("stderr", ""), encoding="utf-8")
+    code = spec.get("exit", 0)
+    if state_paths.WINDOWS:
+        (folder / f"{name}.cmd").write_text(
+            f'@type "%~dp0{name}.out"\r\n@type "%~dp0{name}.err" 1>&2\r\n@exit /b {code}\r\n',
+        )
+        return
+    stub = folder / name
+    stub.write_text(f'#!/bin/sh\ncat "$0.out"\ncat "$0.err" >&2\nexit {code}\n')
+    stub.chmod(0o755)
+
+
+def _run_case(condition: dict, case: dict) -> tuple[str, str]:
+    """(outcome, what the run gave) of one test case: its stubs come first on
+    PATH, its env on top of this one's, and the tick's own judging decides."""
+    with tempfile.TemporaryDirectory(prefix="sterna-check-") as folder:
+        for name, spec in case.get("stubs", {}).items():
+            _write_stub(Path(folder), name, spec)
+        env = {**os.environ, **case.get("env", {})}
+        env["PATH"] = folder + os.pathsep + env.get("PATH", "")
+        result = _run_command({**condition, "argv": case.get("argv", condition["argv"])}, env)
+    if result["error"]:
+        return "error", result["error"]
+    if condition["predicate"] == "changed":
+        output = result["output"]
+        return ("miss" if output == case["baseline"] else "hit"), f"output {output[:120]!r}"
+    return ("hit" if result["holds"] else "miss"), ""
+
+
+def _prove_check(
+    condition: dict, by: str, expect_hit: str | None, expect_miss: str | None, tests: list[dict],
+) -> None:
+    """Refuse a check not shown to work. Samples of stdout prove the predicate
+    tells a hit from a miss; test cases run the argv itself against stubbed
+    programs. An agent's stdout_regex or json_eq check needs both samples, and
+    its script a hit, a miss and an error case."""
+    predicate = condition["predicate"]
+    judged = predicate.startswith(("stdout_regex:", "json_eq:"))
+    samples = {want: text for want, text in (("hit", expect_hit), ("miss", expect_miss)) if text is not None}
+    if samples and not judged:
+        raise BadInput("--expect-hit and --expect-miss apply to stdout_regex and json_eq checks")
+    if by == "agent" and judged and len(samples) < 2:
+        raise BadInput(
+            "a stdout_regex or json_eq check needs expect_hit and expect_miss: a stdout the predicate "
+            "must match and one it must not, copied from the real command's output",
+        )
+    for want, text in samples.items():
+        holds, error = _predicate(predicate, 0, text)
+        got = "error" if error else "hit" if holds else "miss"
+        if got != want:
+            raise BadInput(f"the predicate gives {got} on expect_{want} {text[:200]!r}: fix the predicate")
+    if by == "agent" and _is_script(condition["argv"], condition["cwd"]):
+        # A variant's failure says nothing of how the real script fails.
+        covered = {case["expect"] for case in tests if case["expect"] != "error" or "argv" not in case}
+        missing = [outcome for outcome in CHECK_OUTCOMES if outcome not in covered]
+        if missing:
+            raise BadInput(
+                f"this check runs a script: tests needs a {', '.join(missing)} case, with stubs for the "
+                "programs it calls; the error case runs the real argv (a stub or env that fails it: "
+                "exit nonzero and a message on stderr)",
+            )
+    failed = []
+    for index, case in enumerate(tests, 1):
+        got, seen = _run_case(condition, case)
+        if got != case["expect"]:
+            name = case.get("name") or f"case {index}"
+            failed.append(f"{name}: expected {case['expect']}, got {got}{f' ({seen})' if seen else ''}")
+    if failed:
+        raise BadInput("check tests failed:\n" + "\n".join(failed))
 
 
 def _run_verify(job: dict) -> dict:
@@ -2619,7 +2781,7 @@ def _rearm(record: dict, wait: dict, now: datetime) -> None:
     if wait["retry_as"] == "verify":
         wait.update(state="acting", verify_pending=True, verify_claim_until=None)
     else:
-        wait.update(state="waiting", errors=0, next_check_at=_iso(now))
+        wait.update(state="waiting", errors=0, next_check_at=_iso(now), checked=False)
     wait.update(on_me=False, reason=None, retry_as=None)
     _checks_work(wait)
     _touch(wait)
@@ -2655,14 +2817,16 @@ def _apply_command(state: dict, record: dict, wait: dict, result: dict, now: dat
         return
     if result["error"]:
         wait["errors"] += 1
-        if wait["errors"] >= MAX_ERRORS:
+        if not wait.get("checked", True):
+            _attention(state, record, wait, now, f"First check failed: {result['error']}", retry_as="check")
+        elif wait["errors"] >= MAX_ERRORS:
             _attention(
                 state, record, wait, now, f"Command failed {MAX_ERRORS} times: {result['error']}",
                 retry_as="check",
             )
         return
     _checks_work(wait)
-    wait["errors"] = 0
+    wait.update(errors=0, checked=True)
     condition = wait["condition"]
     if condition["predicate"] == "changed":
         baseline, output = condition.get("baseline"), result["output"]
@@ -4708,6 +4872,12 @@ def cmd_add(args: argparse.Namespace) -> dict:
         cwd = cwd if cwd is not None else os.getcwd()
         for check in command_checks:
             check["cwd"] = cwd
+    if condition["type"] == "command":
+        tests = _parse_check_tests(args.tests, condition["predicate"])
+        if described and tests:
+            raise BadInput("--tests needs --argv: the agent's write-check brings its tests")
+        if not described:
+            _prove_check(condition, args.by, args.expect_hit, args.expect_miss, tests)
 
     def apply(state: dict, now: datetime) -> dict:
         record = _ensure(state, session, pane, args.daemon)
@@ -5526,15 +5696,15 @@ def cmd_write_check(args: argparse.Namespace) -> dict:
     agent has takes it; the instruction leaves the queue, so the turn's end
     settles nothing for it."""
     argv = _parse_argv(args.argv)
+    found = _described_check(_load_state().get("sessions", {}).get(args.session))
+    if found is None:
+        raise BadInput("no check the user described is with the agent")
+    condition = {**found[1]["condition"], "argv": argv}
+    _prove_check(condition, "agent", None, None, _parse_check_tests(args.tests, condition["predicate"]))
 
     def apply(state: dict, now: datetime) -> dict:
         record = state["sessions"].get(args.session)
-        found = next((
-            (entry, wait) for entry in (record["prompt_queue"] if record else [])
-            if entry.get("check") and entry["state"] != "queued"
-            for wait in [_wait_in(record, entry["wait"])]
-            if wait is not None and _unwritten(wait)
-        ), None)
+        found = _described_check(record)
         if found is None:
             raise BadInput("no check the user described is with the agent")
         entry, wait = found
@@ -5547,6 +5717,16 @@ def cmd_write_check(args: argparse.Namespace) -> dict:
         return {"session": args.session, "wait": _wait_view(wait, now)}
 
     return _mutate(apply)
+
+
+def _described_check(record: dict | None) -> tuple[dict, dict] | None:
+    """The queue entry and wait of the described check the agent has, to write."""
+    return next((
+        (entry, wait) for entry in (record["prompt_queue"] if record else [])
+        if entry.get("check") and entry["state"] != "queued"
+        for wait in [_wait_in(record, entry["wait"])]
+        if wait is not None and _unwritten(wait)
+    ), None)
 
 
 def cmd_ack(args: argparse.Namespace) -> dict:
@@ -6008,6 +6188,11 @@ def _parser() -> argparse.ArgumentParser:
     add.add_argument("--cwd")
     add.add_argument("--interval")
     add.add_argument("--predicate")
+    # Proof the check works (`_prove_check`): stdouts the predicate must tell
+    # apart, and test cases run on its argv with stubbed programs.
+    add.add_argument("--expect-hit")
+    add.add_argument("--expect-miss")
+    add.add_argument("--tests")
     add.add_argument("--what")
     _add_pr_options(add)
     # A PR's state for `pr`, the agent's words for `repeat`.
@@ -6037,6 +6222,7 @@ def _parser() -> argparse.ArgumentParser:
     write_check = command("write-check", cmd_write_check)
     write_check.add_argument("--session", type=_session_arg, required=True)
     write_check.add_argument("--argv", required=True)
+    write_check.add_argument("--tests")
 
     retry = command("retry", cmd_retry)
     _add_target(retry)

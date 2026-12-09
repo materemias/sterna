@@ -321,24 +321,15 @@ class WaitingRuntimeTests(unittest.TestCase):
             "--predicate", 'json_eq:status="ready"', "--interval", "1s", "--no-toast", cwd=cwd,
         )["wait"]["id"]
 
-    def assert_failed_without_running(self, wait: str, first: dict, *, pane: int | None = None) -> None:
-        """The first tick counted the command as failed: run nowhere, fired nothing."""
+    def assert_failed_without_running(self, wait: str, first: dict, *, pane: int | None = None) -> dict:
+        """The first tick counted the command as failed: run nowhere, fired
+        nothing, and a check that never worked needs the user at once."""
         saved = self.saved_wait(wait, pane=pane)
-        self.assertEqual(saved["state"], "waiting", "the command fired on the helper project's ready file")
+        self.assertEqual(saved["state"], "needs_attention", "the command fired on the helper project's ready file")
         self.assertEqual(saved["errors"], 1, "a missing saved cwd is a command error, not a new execution context")
+        self.assertIn("First check failed", saved["reason"])
         self.assertIsNone(saved["fired_at"])
-        self.assertEqual(first["actions"], [])
         self.assertFalse((self.helper / "checked").exists(), "the command ran in the helper project")
-
-    def gave_up_after_five_failures(self, wait: str, *, pane: int | None = None) -> dict:
-        for seconds in range(1, 5):
-            self.tick(seconds=seconds)
-        saved = self.saved_wait(wait, pane=pane)
-        self.assertEqual(saved["state"], "needs_attention")
-        self.assertEqual(saved["errors"], 5)
-        self.assertIn("Command failed 5 times", saved["reason"])
-        self.assertIsNone(saved["fired_at"])
-        self.assertFalse((self.helper / "checked").exists())
         return saved
 
     def test_pane_command_persists_explicit_cwd_across_cli_processes(self) -> None:
@@ -408,9 +399,8 @@ class WaitingRuntimeTests(unittest.TestCase):
         self.assertEqual(self.saved_wait(wait)["condition"]["cwd"], str(self.project))
         moved = self.root / "renamed project"
         self.project.rename(moved)
-        self.assert_failed_without_running(wait, self.tick())
+        saved = self.assert_failed_without_running(wait, self.tick())
         self.assertFalse((moved / "checked").exists())
-        saved = self.gave_up_after_five_failures(wait)
         self.assertIn(str(self.project), saved["reason"])
         self.assertEqual(self.cli("list")["sessions"][0]["outcome"], "attention")
 
@@ -470,13 +460,11 @@ class WaitingRuntimeTests(unittest.TestCase):
         del condition["cwd"]
         (self.state_dir / "waiting.json").write_text(json.dumps(state))
 
-        self.assert_failed_without_running(wait, self.tick(), pane=72)
+        saved = self.assert_failed_without_running(wait, self.tick(), pane=72)
         self.assertFalse((self.project / "checked").exists())
-        saved = self.gave_up_after_five_failures(wait, pane=72)
         self.assertIn("cwd", saved["reason"].casefold())
         self.assertIn("recreate", saved["reason"].casefold())
         self.assertEqual(self.cli("list")["panes"][0]["outcome"], "attention")
-        self.assertFalse((self.project / "checked").exists())
 
     def test_legacy_command_verification_without_saved_cwd_never_uses_helper_project(self) -> None:
         self.project_statuses()
@@ -522,10 +510,17 @@ class WaitingRuntimeTests(unittest.TestCase):
         self.assertTrue(prompt["check"])
         self.cli("ack", "--action", prompt["action"], "--result", "delivered")
         argv = [sys.executable, "-c", (
-            "from pathlib import Path; Path('checked').write_text(str(Path.cwd())); "
+            "import os, sys; from pathlib import Path; "
+            "os.environ.get('CHECK_FAIL') and sys.exit(os.environ['CHECK_FAIL']); "
+            "Path('checked').write_text(str(Path.cwd())); "
             "raise SystemExit(Path('status').read_text().strip() != 'ready')"
         )]
-        self.cli("write-check", "--session", SID, "--argv", json.dumps(argv))
+        proven = [
+            {"expect": "hit", "argv": [sys.executable, "-c", "pass"]},
+            {"expect": "miss", "argv": [sys.executable, "-c", "raise SystemExit(1)"]},
+            {"expect": "error", "env": {"CHECK_FAIL": "no token"}},
+        ]
+        self.cli("write-check", "--session", SID, "--argv", json.dumps(argv), "--tests", json.dumps(proven))
         self.cli("event", "--type", "turn_finished", "--session", SID)
         self.tick(seconds=1)
         self.assertEqual(self.saved_wait(wait)["state"], "waiting")

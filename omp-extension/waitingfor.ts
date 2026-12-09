@@ -901,7 +901,7 @@ async function readViewFile() {
 }
 
 /** The tool's add parameters the CLI takes as `--name`, an underscore as a dash (deadline_in: --deadline-in). */
-const TOOL_FLAGS = ["at", "in", "interval", "predicate", "what", "until", "bots", "size", "label", "note", "deadline", "deadline_in", "prompt", "verify", "after", "every", "for", "times", "jitter"];
+const TOOL_FLAGS = ["at", "in", "interval", "predicate", "expect_hit", "expect_miss", "what", "until", "bots", "size", "label", "note", "deadline", "deadline_in", "prompt", "verify", "after", "every", "for", "times", "jitter"];
 
 const NOT_PARKED_OUTSIDE_TERN = "not parked: this omp runs outside Tern, so there is no pane to park";
 /** A session snooze outside Tern refused: it closes the session, and closing now would lose `why`. */
@@ -928,6 +928,7 @@ async function toolAddArgs(params, session: string, cwd: string): Promise<string
 		if (params[name] !== undefined) args.push(`--${name.replace("_", "-")}=${params[name]}`);
 	}
 	if (params.argv) args.push(`--argv=${JSON.stringify(params.argv)}`);
+	if (params.tests) args.push(`--tests=${JSON.stringify(params.tests)}`);
 	if (params.kind === "pr") args.push(...(await toolPrTarget(params, cwd)));
 	if (params.kind === "release") args.push(`--repo=${params.repo ?? (await cwdRepo(cwd))}`);
 	return args;
@@ -2079,7 +2080,8 @@ export default function (pi) {
 			"Kinds: pr for a known PR's review_on_head, ready, merged, released, or activity (the next comment, review, merge or close from someone other than the user); release for a repo's next release; command for anything else code can check; time to come back after in or at a clock time (for tomorrow morning, pick a time such as 09:00 yourself); repeat to send prompt on a timer, with until for its stop condition; something for what code can't watch, such as a person's reply, named by what: it never fires and the user stops it or clears its text; later for when the user has time.",
 			"Parking (park on add or babysit_pr, or action park) only takes this session's pane off its tab; it keeps running until the user opens it again, so parking is always safe. Park when the user asks you to set the session aside. Never close the session yourself. Outside Tern nothing parks, and the result says so.",
 			"snooze parks this session until in or at, then brings it back to a tab by itself; use it only when the user asks to snooze the session. Outside Tern it does nothing, and the result says to ask the user for /wait snooze.",
-			"When the user's /wait check asked you for a command, call add with kind command and argv only: it becomes their check.",
+			"When the user's /wait check asked you for a command, call add with kind command and argv only (and tests, for a script): it becomes their check.",
+			"A command check must provably work. Before adding one, run the command yourself once against a case known to match (an existing mail, an older release, a merged PR) and confirm the predicate holds on its output; then the real one. Prove it in the add: stdout_regex and json_eq need expect_hit and expect_miss, copied from real output; a script (sh -c, bash, python, a #! file) needs tests with a hit, a miss and an error case, its outside programs stubbed. Report failures on stderr with a nonzero exit, never silently: a silent nonzero exit means not yet, so a broken check would never fire. The first check runs in the Tern daemon's environment, which may lack variables exported in your shell; if it fails, the wait needs the user at once.",
 		].join("\n"),
 		parameters: z.object({
 			action: z.enum(["add", "babysit_pr", "list", "stop", "end_repeat", "park", "snooze"]).describe("What to do; list shows the open waits, stop ends one by its id"),
@@ -2096,7 +2098,25 @@ export default function (pi) {
 			predicate: z
 				.string()
 				.optional()
-				.describe("command: exit0 (default), stdout_regex:<re> (Python regex searched in stdout; ^ and $ match at each line, like grep; a nonzero exit with stderr is a failure, not a miss), json_eq:<dotted.path>=<json> or changed (stdout differs from its first run). Commands run in the Tern daemon's environment, which may lack variables exported in your shell"),
+				.describe("command: exit0 (default), stdout_regex:<re> (Python regex searched in stdout; ^ and $ match at each line, like grep), json_eq:<dotted.path>=<json> or changed (stdout differs from its first run). For every predicate a nonzero exit with stderr is a failure, a silent nonzero exit is not yet"),
+			expect_hit: z.string().optional().describe("command: a stdout the stdout_regex or json_eq predicate must match; required for those"),
+			expect_miss: z.string().optional().describe("command: a stdout it must not match, such as a header-only listing; required for those"),
+			tests: z
+				.array(
+					z.object({
+						name: z.string().optional(),
+						expect: z.enum(["hit", "miss", "error"]),
+						stubs: z
+							.record(z.string(), z.object({ stdout: z.string().optional(), stderr: z.string().optional(), exit: z.number().int().optional() }))
+							.optional()
+							.describe("fake programs first on PATH, by name: gog, curl, gh"),
+						env: z.record(z.string(), z.string()).optional(),
+						argv: z.array(z.string()).optional().describe("a variant of argv for a hit or miss, only when nothing it calls can be stubbed; the error case runs the real argv"),
+						baseline: z.string().optional().describe("changed: the output a hit differs from and a miss equals"),
+					}),
+				)
+				.optional()
+				.describe("command: test cases run on argv before the wait is added; a script needs a hit, a miss and an error case"),
 			what: z.string().optional().describe("something: what you wait for"),
 			pr: z.string().optional().describe("pr, babysit_pr: URL, O/R#N, or a number in this repo"),
 			repo: z.string().optional().describe("pr, babysit_pr: O/R, with number; release: the O/R whose next release to wait for"),
@@ -2144,16 +2164,18 @@ export default function (pi) {
 			let args;
 			// The user's described check this call writes; a failed write keeps it for the agent's retry.
 			const check = checkWritten(c, params);
-			const extra = check ? Object.keys(params).filter((name) => params[name] !== undefined && !["action", "kind", "argv"].includes(name)) : [];
+			const extra = check ? Object.keys(params).filter((name) => params[name] !== undefined && !["action", "kind", "argv", "tests"].includes(name)) : [];
 			if (extra.length > 0) {
-				throw new Error(`This add writes the user's /wait check, which sets the rest: call it again with action, kind and argv only, without ${extra.join(", ")}. The command must exit 0 when it holds.`);
+				throw new Error(`This add writes the user's /wait check, which sets the rest: call it again with action, kind, argv and, for a script, tests, without ${extra.join(", ")}. The command must exit 0 when it holds.`);
 			}
 			// Only a Tern pane can be parked: outside Tern the CLI isn't asked, and the result says so.
 			const parking = params.action === "park" || (params.park === true && ["add", "babysit_pr"].includes(params.action));
 			const park = parking && inTern() ? ["--park"] : [];
 			switch (params.action) {
 				case "add":
-					args = check ? ["write-check", "--session", session, `--argv=${JSON.stringify(params.argv)}`] : [...(await toolAddArgs(params, session, c.cwd)), ...park];
+					args = check
+						? ["write-check", "--session", session, `--argv=${JSON.stringify(params.argv)}`, ...(params.tests ? [`--tests=${JSON.stringify(params.tests)}`] : [])]
+						: [...(await toolAddArgs(params, session, c.cwd)), ...park];
 					break;
 				case "babysit_pr":
 					args = [

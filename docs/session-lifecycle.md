@@ -108,7 +108,7 @@ omp-schedule extension; the agent asks for one with its `waitingfor` tool.
 | GitHub PR | `gh`, every 3 minutes | the PR reaches the state you picked |
 | Babysit | `gh`, every 3 minutes | each step of the chain is done (below) |
 | GitHub release | `gh api …/releases/latest`, hourly | the latest tag changes; a repo with no release yet keeps waiting |
-| Command check | the command, every 15 minutes, without a shell | it exits 0 |
+| Command check | the command, every 15 minutes, without a shell | it exits 0, or its output matches the agent's predicate |
 | Manual wait | nothing | you mark it done |
 | When I have time | nothing | never; it's a list |
 | Job (shell pane) | Tern's command and pane events | the command ends; it can close the pane on exit 0 |
@@ -163,7 +163,10 @@ release, stays.
 **Command check from a description.** `/wait check the nightly job passed`
 saves the wait with your description as its label, parks the session and
 queues one prompt for its agent: write a command that exits 0 exactly when
-that holds, run it once, and register it. It goes through the same queue as
+that holds, run it once on a case that holds, and register it. A command that
+runs a script (`sh -c`, `bash`, `python`, a `#!` file) is registered with
+test cases, a hit, a miss and an error, that run it against stubbed programs
+first; one that fails them is refused. It goes through the same queue as
 other prompts, so a session closed before the agent wrote the command is
 reopened for it. Until then the wait is pending and nothing runs; once
 registered, the command shows above the composer (`Check: <command> every
@@ -171,6 +174,15 @@ registered, the command shows above the composer (`Check: <command> every
 If the agent's turn ends without registering a command, the wait comes back
 to you. One described check can be pending at a time. With `!` you give the
 command yourself and no agent is asked.
+
+**A broken check comes back to you.** A command that exits nonzero and writes
+to stderr has failed; a silent nonzero exit only means not yet. The first check
+runs in Tern's environment, not your shell's, so a variable only your shell
+exports is missing there: if that first check fails, the wait comes back to
+you at once. Once a check has worked, it comes back after 5 failures in a row.
+An agent's own check is refused unless it shows it works: a regex or JSON
+check needs an output it matches and one it doesn't, and a script needs the
+hit, miss and error test cases above.
 
 Command checks capture their directory when the wait is added: an explicit
 `add --cwd` overrides the known session project directory; otherwise, the

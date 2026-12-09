@@ -397,16 +397,63 @@ class ConditionTests(Case):
             self.advance(minutes=2)
         self.assertEqual(self.wait_of(wait)["state"], "waiting")
 
-    def test_regex_check_that_fails_loudly_needs_attention(self) -> None:
+    def test_a_first_check_that_fails_needs_attention_at_once(self) -> None:
         script = ("import sys; print('no TTY available for keyring; set GOG_KEYRING_PASSWORD',"
                   " file=sys.stderr); raise SystemExit(1)")
-        wait = self.command(script, "--predicate", "stdout_regex:^[0-9a-f]{16}", "--interval", "1m")
-        for _ in range(waiting.MAX_ERRORS):
-            self.tick()
-            self.advance(minutes=2)
-        seen = self.wait_of(wait)
-        self.assertEqual(seen["state"], "needs_attention")
-        self.assertIn("exit 1: no TTY available for keyring", seen["reason"])
+        for predicate in ("exit0", "stdout_regex:^[0-9a-f]{16}"):
+            with self.subTest(predicate=predicate):
+                wait = self.command(script, "--predicate", predicate, "--interval", "1m")
+                self.tick()
+                seen = self.wait_of(wait)
+                self.assertEqual(seen["state"], "needs_attention")
+                self.assertIn("First check failed: exit 1: no TTY available for keyring", seen["reason"])
+
+    def test_an_agent_regex_needs_samples_it_tells_apart(self) -> None:
+        listing = "ID\tDATE\tFROM\n1a2568a8c4ad3b58\t2026-12-09 10:42\tAttila\n"
+        header = "ID\tDATE\tFROM\n"
+        base = ("add", "--session", SID, "--kind", "command", "--argv", '["true"]', "--by", "agent")
+        line_start = "stdout_regex:^[0-9a-f]{16}\\t"
+        unproven = self.run_cli(*base, "--predicate", line_start, expect=2)
+        self.assertIn("needs expect_hit and expect_miss", unproven["error"])
+        whole = self.run_cli(
+            *base, "--predicate", "stdout_regex:\\A[0-9a-f]{16}", "--expect-hit", listing,
+            "--expect-miss", header, expect=2,
+        )
+        self.assertIn("gives miss on expect_hit", whole["error"])
+        no_json = self.run_cli(
+            *base, "--predicate", 'json_eq:state="done"', "--expect-hit", '{"state": "done"}',
+            "--expect-miss", "pending", expect=2,
+        )
+        self.assertIn("gives error on expect_miss", no_json["error"])
+        added = self.add(*base[3:], "--predicate", line_start, "--expect-hit", listing, "--expect-miss", header)
+        self.assertEqual(added["state"], "waiting")
+
+    @unittest.skipIf(WINDOWS, "the script under test is POSIX sh")
+    def test_an_agent_script_must_pass_a_hit_a_miss_and_an_error_case(self) -> None:
+        silent = 'v=$(curl -fsS https://aur.example/v 2>/dev/null) && [ "$v" = new ] && echo "$v"'
+        loud = 'v=$(curl -fsS https://aur.example/v) || { echo "lookup failed" >&2; exit 1; }; [ "$v" = new ] && echo "$v"'
+        cases = json.dumps([
+            {"expect": "hit", "stubs": {"curl": {"stdout": "new"}}},
+            {"expect": "miss", "stubs": {"curl": {"stdout": "old"}}},
+            {"name": "no network", "expect": "error",
+             "stubs": {"curl": {"stderr": "curl: (6) Could not resolve host", "exit": 6}}},
+        ])
+        base = ("--kind", "command", "--predicate", "stdout_regex:\\S", "--by", "agent",
+                "--expect-hit", "new\n", "--expect-miss", "")
+        untested = self.run_cli("add", "--session", SID, *base, "--argv", json.dumps(["sh", "-c", loud]), expect=2)
+        self.assertIn("needs a hit, miss, error case", untested["error"])
+        variant = json.loads(cases)[:2] + [{"expect": "error", "argv": ["sh", "-c", "echo boom >&2; exit 1"]}]
+        dodged = self.run_cli(
+            "add", "--session", SID, *base, "--argv", json.dumps(["sh", "-c", loud]),
+            "--tests", json.dumps(variant), expect=2,
+        )
+        self.assertIn("needs a error case", dodged["error"])
+        swallowed = self.run_cli(
+            "add", "--session", SID, *base, "--argv", json.dumps(["sh", "-c", silent]), "--tests", cases, expect=2,
+        )
+        self.assertIn("no network: expected error, got miss", swallowed["error"])
+        added = self.add(*base, "--argv", json.dumps(["sh", "-c", loud]), "--tests", cases)
+        self.assertEqual(added["state"], "waiting")
 
     def test_failed_json_command_reports_stderr(self) -> None:
         wait = self.command(
@@ -654,18 +701,22 @@ class ConditionTests(Case):
                 self.assertIn("recreate", result["error"])
                 run.assert_not_called()
 
-    def test_five_failures_need_attention(self) -> None:
-        wait = self.add(
-            "--kind", "command", "--argv", '["/nonexistent/tool"]', "--interval", "1m",
-        )["id"]
-        for _ in range(4):
+    def test_a_check_that_worked_needs_attention_after_five_failures(self) -> None:
+        marker = self.root / "worked"
+        wait = self.command(
+            f"import os, sys; m = {str(marker)!r}\n"
+            "if os.path.exists(m): print('token expired', file=sys.stderr); raise SystemExit(2)\n"
+            "open(m, 'w').close(); raise SystemExit(1)",
+            "--interval", "1m",
+        )
+        for _ in range(5):
             self.tick()
             self.advance(minutes=2)
         self.assertEqual(self.wait_of(wait)["state"], "waiting")
         self.tick()
         seen = self.wait_of(wait)
         self.assertEqual(seen["state"], "needs_attention")
-        self.assertIn("failed 5 times", seen["reason"])
+        self.assertIn("failed 5 times: exit 2: token expired", seen["reason"])
         self.assertEqual(self.session()["next_step"], seen["reason"])
 
     def test_command_timeout_counts_as_failure(self) -> None:
@@ -5735,8 +5786,19 @@ class DescribedCheckTests(Case):
     def describe(self, *argv: str) -> str:
         return self.add("--kind", "command", "--describe", self.DESCRIPTION, "--interval", "10m", *argv)["id"]
 
+    # The agent's proof for a written Python check: each outcome from a variant.
+    PROVEN = json.dumps([
+        {"expect": "hit", "argv": [sys.executable, "-c", "pass"]},
+        {"expect": "miss"},
+        {"expect": "error", "env": {"CHECK_FAIL": "no token"}},
+    ])
+    # Silent "not yet"; with CHECK_FAIL set, the message on stderr and exit 1.
+    NOT_YET = [sys.executable, "-c", "import os, sys; sys.exit(os.environ.get('CHECK_FAIL') or 1)"]
+
     def write(self, argv: list[str], expect: int = 0) -> dict:
-        return self.run_cli("write-check", "--session", SID, "--argv", json.dumps(argv), expect=expect)
+        return self.run_cli(
+            "write-check", "--session", SID, "--argv", json.dumps(argv), "--tests", self.PROVEN, expect=expect,
+        )
 
     def test_it_waits_unchecked_until_the_agent_writes_the_command(self) -> None:
         wait = self.describe("--prompt", "tell me")
@@ -5757,7 +5819,7 @@ class DescribedCheckTests(Case):
         self.advance(hours=1)
         self.tick()
         self.assertEqual(self.wait_of(wait)["state"], "pending")
-        written = self.write([sys.executable, "-c", "raise SystemExit(1)"])["wait"]
+        written = self.write(self.NOT_YET)["wait"]
         self.assertEqual((written["id"], written["state"]), (wait, "waiting"))
         self.assertEqual(self.state()["sessions"][SID]["prompt_queue"], [])
         logged = self.session()["history"][-1]["text"]
@@ -7288,7 +7350,7 @@ class ExtensionDescribedCheckTests(unittest.TestCase):
         with scratch_omp() as (_, env):
             answer = run_extension_driver(self, DESCRIBED_CHECK_DRIVER, SID=SID, **env)
         self.assertEqual(answer["sent"], [waiting._check_instruction("the deploy is green")])
-        self.assertIn("call it again with action, kind and argv only, without label", answer["extra"])
+        self.assertIn("call it again with action, kind, argv and, for a script, tests, without label", answer["extra"])
         self.assertEqual(answer["waits"], [{
             "state": "waiting", "argv": ["true"], "label": "the deploy is green", "interval": 600,
             "prompt": "tell me",
