@@ -482,9 +482,11 @@ class ConditionTests(Case):
             (["timeout", "30", "sh", "-c", "exit 1"], 4, False),
             (["env", "sh", "-c", "exit 1"], 3, False),
             (["python3", "-W", "ignore", "check.py", "q"], 3, False),
-            (["python3", "-W", "ignore", "check.py", "q"], 4, False),
+            (["python3", "-W", "ignore", "check.py", "q"], 4, True),
             (["python3", "-W", "ignore", "check-mail", "q"], 3, False),
-            (["python3", "-W", "ignore", "check-mail", "q"], 4, False),
+            (["python3", "-W", "ignore", "check-mail", "q"], 4, True),
+            (["python3", "--unknown", "ignore", "check-mail", "q"], 4, False),
+            (["python3", "-u", "check.py", "q"], 1, False),
             (["python3", "check-mail", "q"], 2, True),
             (["bash", "-o", "pipefail", "-c", "exit 1", "sh", "q"], 6, True),
             (["uv", "run", "python", "check.py", "q"], 3, False),
@@ -498,10 +500,35 @@ class ConditionTests(Case):
             (["powershell", "-NoProfile", "-File", "check.ps1", "q"], 3, False),
             (["powershell", "-NoProfile", "-File", "check.ps1", "q"], 4, True),
             (["powershell", "-Command", "exit 1", "q"], 3, False),
+            (["powershell", "-Command", "Get-Item", "-File", "x", "q"], 5, False),
+            # A wrapper runs the program after it.
+            (["timeout", "30", "gh", "pr", "view", "12"], 2, False),
+            (["timeout", "30", "gh", "pr", "view", "12"], 5, True),
+            (["env", "false"], 1, False),
+            (["env", "FOO=1", "sh", "-c", "exit 1"], 2, False),
+            (["env", "FOO=1", "sh", "-c", "exit 1"], 1, False),
+            # Code options are each program's own.
+            (["gh", "pr", "view", "12", "-q", ".state"], 5, False),
+            (["jq", "-e", "-r", ".ok", "s.json"], 3, False),
+            (["jq", "-e", "-r", ".ok", "s.json"], 4, True),
+            (["jq", "--arg", "v", "1.2", ".version == $v", "s.json"], 4, False),
+            (["jq", "--arg", "v", "1.2", ".version == $v", "s.json"], 3, True),
+            (["sh", "-e", "-c", "exit 1", "sh", "q"], 3, False),
+            (["sh", "-e", "-c", "exit 1", "sh", "q"], 5, True),
+            (["bash", "-lc", "exit 1", "bash", "q"], 4, True),
+            (["node", "--require", "./hook", "check", "q"], 2, False),
+            (["test", "-e", "/tmp/done"], 2, True),
+            (["ssh", "host", "test -e /done"], 2, False),
+            # Data named like a program or a script is data.
+            (["gh", "release", "view", "--repo", "astral-sh/uv", "0.9.0"], 5, True),
+            (["gh", "search", "repos", "python"], 3, True),
+            (["curl", "-fsS", "https://bun.sh"], 2, True),
         ):
             with self.subTest(argv=argv, index=index):
                 control = [*argv[:index], "case", *argv[index + 1:]]
                 self.assertEqual(waiting._control_problem(argv, control) is None, allowed)
+        self.assertIsNone(waiting._control_problem(["gog", "search", "--query=from:a"], ["gog", "search", "--query=from:b"]))
+        self.assertIsNotNone(waiting._control_problem(["gog", "search", "--query=from:a"], ["gog", "search", "--from=b"]))
 
     @unittest.skipIf(WINDOWS, "a #! file is a POSIX script")
     def test_a_script_of_the_users_own_on_path_needs_tests_an_installed_tool_does_not(self) -> None:

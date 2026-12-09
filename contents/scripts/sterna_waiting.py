@@ -37,7 +37,7 @@ import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, NamedTuple
 
 import state_paths
 import stretch_text
@@ -2463,22 +2463,12 @@ def _judge_command(condition: dict, code: int | None, stdout: str, detail: str) 
     return {"holds": holds, "error": f"{error}: {detail}" if error and detail else error}
 
 
-# The programs that run code of their own, a check's script; `python3.12` too.
+# The programs that run a script or inline code; `python3.12` too.
 SCRIPT_RUNNERS = frozenset({
-    "sh", "bash", "zsh", "dash", "ksh", "fish", "node", "bun", "deno", "perl", "ruby", "php",
-    "uv", "uvx", "npx", "pwsh", "powershell", "cmd",
+    "sh", "bash", "zsh", "dash", "ksh", "fish", "node", "bun", "deno", "perl", "ruby", "php", "lua",
+    "pwsh", "powershell", "cmd",
 })
 VERSIONED_RUNNER = re.compile(r"(python|pypy|node|ruby|perl|php|lua)[\d.]*")
-# Programs whose first operand is code: a filter or a script.
-CODE_TOOLS = frozenset({"jq", "yq", "awk", "gawk", "mawk", "sed", "lua"})
-# Shells that read `-c CODE NAME ARGS…`: NAME is their $0.
-POSIX_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
-# Shells that join everything after their program into one command line.
-JOINED_SHELLS = frozenset({"cmd", "powershell", "pwsh"})
-# Options whose value is code.
-CODE_OPTIONS = frozenset({"-c", "-e", "--eval", "-p", "--print", "-m", "--jq", "--template", "--expression", "--filter"})
-# Subcommands that run the operand after them (`uv run x`, `npx exec x`).
-RUN_SUBCOMMANDS = frozenset({"run", "exec", "x", "tool"})
 SCRIPT_SUFFIXES = (
     ".py", ".sh", ".bash", ".zsh", ".fish", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".php", ".lua",
     ".ps1", ".cmd", ".bat",
@@ -2489,32 +2479,171 @@ CHECK_CASE_KEYS = {"name", "expect", "stubs", "env", "baseline"}
 PROOF_TIMEOUT_S = 90
 
 
+class Grammar(NamedTuple):
+    """How a program reads its arguments, as far as telling its code from its
+    data goes. After `lead` data operands, `then` says what comes: "code" (a
+    script or filter operand, then data), "program" (the operand is the next
+    program, run by this one), "rest" (code to the end: a remote command, SQL)
+    or "data". Options are spelled out: "-W" or "--with"."""
+    then: str = "data"
+    lead: int = 0
+    values: frozenset[str] = frozenset()  # take one value, which isn't code
+    pairs: frozenset[str] = frozenset()  # take two: jq's --arg NAME VALUE
+    code: frozenset[str] = frozenset()  # their value is the code, in the code operand's place
+    preload: frozenset[str] = frozenset()  # their value is code loaded besides it: node --require
+    attached: str = ""  # short options whose value can only be attached: perl's -i.bak
+    shell: bool = False  # POSIX shell: -c makes the first operand code and the next its $0
+    owns_rest: bool = False  # what follows its code belongs to the script, not to it
+    subcommands: frozenset[str] = frozenset()  # first operands that make the next one a program: uv run
+    skip: frozenset[str] = frozenset()  # first operands passed on the way: uv tool, yq eval
+    assignments: bool = False  # NAME=VALUE operands before its program: env
+
+
+def _options(*names: str) -> frozenset[str]:
+    return frozenset(names)
+
+
+_SHELL = Grammar(then="code", values=_options("-o", "-O", "+o", "+O", "--rcfile", "--init-file"), shell=True, owns_rest=True)
+_JQ = Grammar(
+    then="code", code=_options("-f", "--from-file"), values=_options("--indent", "-L"),
+    pairs=_options("--arg", "--argjson", "--slurpfile", "--rawfile"),
+)
+_AWK = Grammar(
+    then="code", code=_options("-f", "--file", "-e", "--source"), preload=_options("-i", "--include"),
+    values=_options("-F", "--field-separator", "-v", "--assign"),
+)
+_GREP = Grammar(
+    then="code", code=_options("-e", "--regexp", "-f", "--file"),
+    values=_options("-A", "-B", "-C", "-m", "-d", "-D", "--max-count", "--after-context", "--before-context",
+                    "--context", "--label", "--include", "--exclude", "--exclude-dir"),
+)
+# Unlisted programs read only data; their options take no code.
+GRAMMARS = {
+    **dict.fromkeys(("sh", "bash", "zsh", "dash", "ksh"), _SHELL),
+    "fish": Grammar(then="code", code=_options("-c", "--command"), preload=_options("-C", "--init-command"), owns_rest=True),
+    "python": Grammar(then="code", code=_options("-c", "-m"), values=_options("-W", "-X", "--check-hash-based-pycs"), owns_rest=True),
+    "node": Grammar(
+        then="code", code=_options("-e", "--eval", "-p", "--print"), owns_rest=True,
+        preload=_options("-r", "--require", "--import", "--loader", "--experimental-loader"),
+        values=_options("-C", "--conditions", "--input-type", "--env-file", "--title"),
+    ),
+    "bun": Grammar(
+        then="code", code=_options("-e", "--eval", "-p", "--print"), preload=_options("-r", "--preload"),
+        values=_options("-c", "--config", "--cwd", "--env-file"), owns_rest=True, subcommands=_options("run", "x", "exec"),
+    ),
+    "deno": Grammar(
+        then="code", preload=_options("--preload"), owns_rest=True, subcommands=_options("run", "eval"),
+        values=_options("-c", "--config", "-L", "--log-level", "--import-map", "--env-file", "--location", "--seed", "--v8-flags"),
+    ),
+    "perl": Grammar(then="code", code=_options("-e", "-E"), preload=_options("-M", "-m", "-I"), attached="ilx0CdDV", owns_rest=True),
+    "ruby": Grammar(
+        then="code", code=_options("-e"), preload=_options("-r", "-I"), values=_options("-C", "-E", "--encoding"),
+        attached="ixKW0T", owns_rest=True,
+    ),
+    "php": Grammar(then="code", code=_options("-r", "-f", "-B", "-R", "-F", "-E"), values=_options("-d", "-c", "-z"), owns_rest=True),
+    "lua": Grammar(then="code", code=_options("-e"), preload=_options("-l"), owns_rest=True),
+    "uv": Grammar(
+        values=_options("-p", "--python", "--with", "--with-editable", "--with-requirements", "--project", "--directory",
+                        "--env-file", "--extra", "--group", "--index", "--default-index", "--from", "--package",
+                        "--cache-dir", "--config-file"),
+        subcommands=_options("run"), skip=_options("tool"),
+    ),
+    "uvx": Grammar(then="program", values=_options("-p", "--python", "--with", "--from", "--with-editable", "--with-requirements", "--index")),
+    "npx": Grammar(then="program", values=_options("-p", "--package"), code=_options("-c", "--call")),
+    **dict.fromkeys(("jq", "gojq", "jaq"), _JQ),
+    "yq": Grammar(
+        then="code", code=_options("--from-file"), skip=_options("eval", "e", "eval-all", "ea"),
+        values=_options("-o", "--output-format", "-p", "--input-format", "--indent", "-I"),
+    ),
+    **dict.fromkeys(("awk", "gawk", "mawk"), _AWK),
+    "sed": Grammar(then="code", code=_options("-e", "--expression", "-f", "--file"), values=_options("-l", "--line-length"), attached="i"),
+    **dict.fromkeys(("grep", "egrep", "fgrep"), _GREP),
+    "rg": _GREP._replace(
+        preload=_options("--pre"),
+        values=_GREP.values | _options("-g", "--glob", "-t", "--type", "-T", "--type-not", "-j", "--threads", "-M",
+                                       "--max-columns", "-E", "--encoding", "--max-depth", "-r", "--replace",
+                                       "--sort", "--sortr", "--type-add", "--max-filesize"),
+    ),
+    "gh": Grammar(code=_options("-q", "--jq", "-t", "--template"), values=_options("-R", "--repo")),
+    "psql": Grammar(
+        code=_options("-c", "--command", "-f", "--file"),
+        values=_options("-d", "--dbname", "-h", "--host", "-p", "--port", "-U", "--username", "-v", "--set",
+                        "-o", "--output", "-P", "--pset", "-F", "-R", "-T", "-L", "--log-file"),
+    ),
+    "mysql": Grammar(
+        code=_options("-e", "--execute"),
+        values=_options("-h", "--host", "-u", "--user", "-P", "--port", "-D", "--database", "-S", "--socket"),
+    ),
+    "sqlite3": Grammar(then="rest", lead=1, code=_options("-cmd"), values=_options("-separator", "-newline", "-nullvalue")),
+    "ssh": Grammar(
+        then="rest", lead=1,
+        values=_options("-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p",
+                        "-Q", "-R", "-S", "-W", "-w", "-B"),
+    ),
+    # Wrappers: they run the program after their own arguments.
+    "env": Grammar(
+        then="program", values=_options("-u", "--unset", "-C", "--chdir"), code=_options("-S", "--split-string"),
+        assignments=True, owns_rest=True,
+    ),
+    "timeout": Grammar(then="program", lead=1, values=_options("-s", "--signal", "-k", "--kill-after")),
+    "nice": Grammar(then="program", values=_options("-n", "--adjustment")),
+    "ionice": Grammar(then="program", values=_options("-c", "--class", "-n", "--classdata")),
+    **dict.fromkeys(("nohup", "setsid", "command", "unbuffer"), Grammar(then="program")),
+    "time": Grammar(then="program", values=_options("-f", "--format", "-o", "--output")),
+    "stdbuf": Grammar(then="program", values=_options("-i", "-o", "-e", "--input", "--output", "--error")),
+    "sudo": Grammar(
+        then="program",
+        values=_options("-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir", "-h", "--host",
+                        "-p", "--prompt", "-U", "--other-user", "-r", "--role", "-t", "--type", "-R", "--chroot",
+                        "-T", "--command-timeout"),
+    ),
+    "doas": Grammar(then="program", values=_options("-u", "-C")),
+    "xargs": Grammar(
+        then="program",
+        values=_options("-a", "--arg-file", "-d", "--delimiter", "-E", "-I", "-L", "-n", "--max-args", "-P",
+                        "--max-procs", "-s", "--max-chars", "--process-slot-var"),
+    ),
+    "flock": Grammar(then="program", lead=1, code=_options("-c", "--command"), values=_options("-w", "--timeout", "-E", "--conflict-exit-code")),
+}
+# PowerShell's options that take a value, before -File or -Command.
+POWERSHELL_VALUES = _options(
+    "-executionpolicy", "-ep", "-ex", "-windowstyle", "-w", "-version", "-v", "-configurationname",
+    "-workingdirectory", "-wd", "-outputformat", "-of", "-o", "-inputformat", "-if", "-settingsfile",
+    "-custompipename", "-psconsolefile",
+)
+
+
 def _program_name(arg: str) -> str:
     return os.path.basename(arg).lower().removesuffix(".exe")
 
 
-def _runs_code(arg: str) -> bool:
-    """`arg` is a program that runs code given to it: an interpreter or a code tool."""
-    name = _program_name(arg)
-    return name in SCRIPT_RUNNERS or name in CODE_TOOLS or bool(VERSIONED_RUNNER.fullmatch(name))
+def _grammar(name: str) -> Grammar:
+    versioned = VERSIONED_RUNNER.fullmatch(name)
+    base = versioned.group(1) if versioned else name
+    return GRAMMARS.get("python" if base == "pypy" else base, Grammar())
 
 
 def _is_script(argv: list[str], cwd: str) -> bool:
-    """The check runs a script, not one program: an interpreter, a `#!` file
-    of the user's own (given by its path, or on PATH under their home but not
-    in a virtualenv or node_modules), a Windows script, or a pipeline in
-    `WINDOWS_SHELL`."""
+    """The check runs a script, not only programs: a pipeline in
+    `WINDOWS_SHELL`, or any program it runs (`timeout 30 sh -c …`) is an
+    interpreter, a script file or a `#!` file of the user's own."""
     line = _windows_command(argv)
     if line is not None:
         return bool(re.search(r"[|;\n]|&&", line))
-    name = _program_name(argv[0])
-    if _runs_code(argv[0]) or name.endswith(SCRIPT_SUFFIXES):
+    return any(_runs_script(argv[index], cwd) for index in _argv_code(argv)[1])
+
+
+def _runs_script(program: str, cwd: str) -> bool:
+    """An interpreter, a script file, or a `#!` file given by its path or on
+    PATH under the user's home but not in a virtualenv or node_modules."""
+    name = _program_name(program)
+    if name in SCRIPT_RUNNERS or VERSIONED_RUNNER.fullmatch(name) or name.endswith(SCRIPT_SUFFIXES):
         return True
-    path = argv[0] if os.path.dirname(argv[0]) else shutil.which(argv[0])
+    path = program if os.path.dirname(program) else shutil.which(program)
     if path is None:
         return False
     path = os.path.realpath(os.path.join(cwd, path))
-    if not os.path.dirname(argv[0]):
+    if not os.path.dirname(program):
         # An installed tool's entry point is a `#!` file too.
         real = Path(path)
         if (not real.is_relative_to(Path.home()) or "node_modules" in real.parts
@@ -2627,9 +2756,10 @@ def _prove_check(
         got = "error" if error else "hit" if holds else "miss"
         if got != want:
             raise BadInput(f"the predicate gives {got} on expect_{want} {text[:200]!r}: fix the predicate")
-    runner = _program_name(argv[0])
-    if any(_program_name(name) == runner for case in tests for name in case.get("stubs", {})):
-        raise BadInput(f"a test stub can't replace {runner}, the program the check runs")
+    programs = {_program_name(argv[index]) for index in _argv_code(argv)[1]}
+    stubbed = sorted(programs & {_program_name(name) for case in tests for name in case.get("stubs", {})})
+    if stubbed:
+        raise BadInput(f"a test stub can't replace {', '.join(stubbed)}, a program the check runs")
     if by == "agent" and _is_script(argv, condition["cwd"]):
         missing = [outcome for outcome in CHECK_OUTCOMES if outcome not in {case["expect"] for case in tests}]
         if missing:
@@ -2653,7 +2783,7 @@ def _prove_check(
 
     def budget() -> float:
         left = deadline - time.monotonic()
-        if left <= 0:
+        if left < 1:
             raise BadInput(f"proving the check took over {PROOF_TIMEOUT_S} s; make it faster or its tests fewer")
         return min(COMMAND_TIMEOUT_S, left)
 
@@ -2684,7 +2814,8 @@ def _parse_control(text: str | None) -> list[str] | None:
 
 def _control_problem(argv: list[str], control: list[str]) -> str | None:
     """Why `control` doesn't run the same code as `argv` on another case: it
-    may change one argument, not code (`_code_positions`) and not an option."""
+    may change one argument, not code (`_argv_code`) and not an option, but
+    the value of an `--option=value`."""
     if len(control) != len(argv):
         return f"it needs the check's {len(argv)} arguments, at most one of them changed"
     changed = [index for index, (mine, theirs) in enumerate(zip(argv, control)) if mine != theirs]
@@ -2693,63 +2824,143 @@ def _control_problem(argv: list[str], control: list[str]) -> str | None:
     if not changed:
         return None
     index = changed[0]
-    if index in _code_positions(argv):
+    if index in _argv_code(argv)[0]:
         return f"argument {index + 1} is the program or its code; change the one that picks the case"
-    if control[index].startswith("-"):
-        return f"argument {index + 1} becomes an option; change it to another case"
+    old, new = argv[index], control[index]
+    name, equals, _ = old.partition("=")
+    if "--" not in argv[:index] and any(len(arg) > 1 and arg.startswith("-") for arg in (old, new)):
+        if not (old.startswith("--") and equals and new.startswith(name + "=")):
+            return f"argument {index + 1} is or becomes an option; change the operand that picks the case"
     return None
 
 
-def _code_positions(argv: list[str]) -> set[int]:
-    """The arguments that are code: the program, each interpreter or code
-    tool in it (`timeout 30 sh -c …`) with its script or inline code, the
-    value of a code option (`-c`, `--eval`, `--jq`), a POSIX shell's $0, and
-    anything named like a script file. cmd and PowerShell join the rest of
-    the line into their command, so it is all code; only the arguments after
-    `powershell -File script.ps1` are not."""
+def _argv_code(argv: list[str]) -> tuple[set[int], list[int]]:
+    """(the positions of the arguments that are code, the positions of the
+    programs it runs). Code is each program (`timeout 30 sh`), its script or
+    inline code, a shell's $0, a code option's value (`--jq`, `-e`) and code
+    it preloads, read by its `Grammar`. A cmd or PowerShell line is code."""
     if _windows_command(argv) is not None:
-        return set(range(len(argv)))
-    pinned, wants_code, shell, index = {0}, False, False, 0
-    # An option before an interpreter's script may take a value (`python -W
-    # ignore x`): without a code option after it, which operand is the script
-    # can't be told, so the rest of the line counts as code.
-    options_before = False
+        return set(range(len(argv))), [0]
+    pinned: set[int] = set()
+    programs: list[int] = []
+    index: int | None = 0
+    while index is not None and index < len(argv):
+        programs.append(index)
+        pinned.add(index)
+        name = _program_name(argv[index])
+        if name in ("cmd", "powershell", "pwsh"):
+            pinned |= _joined_code(argv, index)
+            break
+        index = _scan(argv, index + 1, _grammar(name), pinned)
+    return {position for position in pinned if position < len(argv)}, programs
+
+
+def _joined_code(argv: list[str], index: int) -> set[int]:
+    """cmd joins the rest of its line into one command, and PowerShell too
+    but after `-File script.ps1`, which takes the rest as data. Only the
+    host's own options count: a -File inside -Command is the command's."""
+    end = len(argv)
+    if _program_name(argv[index]) != "cmd":
+        position = index + 1
+        while position < len(argv) and argv[position].startswith("-"):
+            option = argv[position].lower()
+            if option in ("-file", "-f"):
+                end = position + 2
+                break
+            if option in ("-command", "-c", "-encodedcommand", "-e", "-ec"):
+                break
+            position += 2 if option in POWERSHELL_VALUES else 1
+    return set(range(index, min(end, len(argv))))
+
+
+def _scan(argv: list[str], index: int, grammar: Grammar, pinned: set[int]) -> int | None:
+    """Pin the code among one program's arguments from `index` on; where the
+    program it runs next starts, if it runs one."""
+    then, lead, options, first, dollar0 = grammar.then, grammar.lead, True, True, False
+
+    def coded() -> bool:
+        """A code option stood for the code operand: does the program's code end there?"""
+        nonlocal then
+        if then in ("code", "program"):
+            if grammar.owns_rest:
+                return True
+            then = "data"
+        return False
+
     while index < len(argv):
         arg = argv[index]
-        option = arg.split("=", 1)[0]
-        if _runs_code(arg):
-            name = _program_name(arg)
-            if name in JOINED_SHELLS:
-                rest = [part.lower() for part in argv[index:]]
-                end = rest.index("-file") + 2 if name != "cmd" and "-file" in rest else len(rest)
-                return pinned | set(range(index, min(index + end, len(argv))))
-            pinned.add(index)
-            wants_code, shell, options_before = True, name in POSIX_SHELLS, False
-        elif arg in CODE_OPTIONS:
-            # A POSIX shell's `-c CODE NAME`: NAME is its $0, not a program.
-            skip = 3 if shell and arg == "-c" else 2
-            pinned.update(range(index, index + skip))
-            wants_code = False
-            index += skip
+        if options and arg == "--":
+            options = False
+            index += 1
             continue
-        elif option in CODE_OPTIONS:
+        if options and len(arg) > 1 and (arg[0] == "-" or (grammar.shell and arg[0] == "+")):
+            name, equals, _ = arg.partition("=")
+            whole = arg if arg in grammar.code | grammar.preload | grammar.values | grammar.pairs else name if equals else None
+            if whole in grammar.code or whole in grammar.preload:
+                pinned.update((index,) if whole == name and equals else (index, index + 1))
+                index += 1 if whole == name and equals else 2
+                if whole in grammar.code and coded():
+                    return None
+                continue
+            if whole in grammar.values:
+                index += 1 if whole == name and equals else 2
+                continue
+            if whole in grammar.pairs:
+                index += 3
+                continue
+            if arg.startswith("--"):
+                following = argv[index + 1] if index + 1 < len(argv) else "-"
+                if (then in ("code", "program") and not equals and not following.startswith("-")
+                        and not following.lower().endswith(SCRIPT_SUFFIXES)):
+                    # An option it doesn't know may take the next argument:
+                    # which one is the code can't be told.
+                    pinned.update(range(index, len(argv)))
+                    return None
+                index += 1
+                continue
+            skip = 0
+            for position, letter in enumerate(arg[1:], 2):
+                short, attached = arg[0] + letter, arg[position:]
+                if grammar.shell and letter == "c":
+                    dollar0 = True
+                    continue
+                if short in grammar.code or short in grammar.preload:
+                    pinned.add(index)
+                    if not attached:
+                        pinned.add(index + 1)
+                        skip = 1
+                    if short in grammar.code and coded():
+                        return None
+                    break
+                if short in grammar.values:
+                    skip = 0 if attached else 1
+                    break
+                if letter in grammar.attached:
+                    break
+            index += 1 + skip
+            continue
+        if lead:
+            lead -= 1
+        elif first and arg in grammar.skip:
             pinned.add(index)
-            wants_code = False
-        elif arg.startswith("-") and arg[:2] in CODE_OPTIONS:
-            # `-ec`, `-e'code'`: the code may follow, or be in it.
+        elif first and arg in grammar.subcommands:
             pinned.add(index)
-        elif arg.lower().endswith(SCRIPT_SUFFIXES):
+            then, first = "program", False
+        elif then == "program" and grammar.assignments and "=" in arg:
             pinned.add(index)
-            wants_code = False
-        elif wants_code and not arg.startswith("-"):
-            if options_before and not any(rest.split("=", 1)[0] in CODE_OPTIONS for rest in argv[index + 1:]):
-                return pinned | set(range(index, len(argv)))
-            pinned.add(index)
-            wants_code = arg in RUN_SUBCOMMANDS
-        elif wants_code:
-            options_before = True
+        elif then == "program":
+            return index
+        elif then == "code":
+            pinned.update((index, index + 1) if dollar0 else (index,))
+            if grammar.owns_rest:
+                return None
+            then = "data"
+        elif then == "rest":
+            pinned.update(range(index, len(argv)))
+            return None
+        first = first and arg in grammar.skip
         index += 1
-    return {position for position in pinned if position < len(argv)}
+    return None
 
 
 def _run_verify(job: dict) -> dict:
@@ -5849,6 +6060,7 @@ def cmd_write_check(args: argparse.Namespace) -> dict:
     found = _described_check(_load_state().get("sessions", {}).get(args.session))
     if found is None:
         raise BadInput("no check the user described is with the agent")
+    proved = found[1]["id"]
     condition = {**found[1]["condition"], "argv": argv}
     _prove_check(
         condition, "agent", None, None, _parse_check_tests(args.tests, condition["predicate"]),
@@ -5858,8 +6070,8 @@ def cmd_write_check(args: argparse.Namespace) -> dict:
     def apply(state: dict, now: datetime) -> dict:
         record = state["sessions"].get(args.session)
         found = _described_check(record)
-        if found is None:
-            raise BadInput("no check the user described is with the agent")
+        if found is None or found[1]["id"] != proved:
+            raise BadInput("the check the user described changed while it was proved; write it again")
         entry, wait = found
         record["prompt_queue"].remove(entry)
         wait["condition"]["argv"] = argv
