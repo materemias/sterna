@@ -2096,7 +2096,7 @@ export default function (pi) {
 			predicate: z
 				.string()
 				.optional()
-				.describe("command: exit0 (default), stdout_regex:<re>, json_eq:<dotted.path>=<json> or changed (stdout differs from its first run)"),
+				.describe("command: exit0 (default), stdout_regex:<re> (Python regex searched in stdout; ^ and $ match at each line, like grep; a nonzero exit with stderr is a failure, not a miss), json_eq:<dotted.path>=<json> or changed (stdout differs from its first run). Commands run in the Tern daemon's environment, which may lack variables exported in your shell"),
 			what: z.string().optional().describe("something: what you wait for"),
 			pr: z.string().optional().describe("pr, babysit_pr: URL, O/R#N, or a number in this repo"),
 			repo: z.string().optional().describe("pr, babysit_pr: O/R, with number; release: the O/R whose next release to wait for"),

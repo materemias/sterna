@@ -397,6 +397,17 @@ class ConditionTests(Case):
             self.advance(minutes=2)
         self.assertEqual(self.wait_of(wait)["state"], "waiting")
 
+    def test_regex_check_that_fails_loudly_needs_attention(self) -> None:
+        script = ("import sys; print('no TTY available for keyring; set GOG_KEYRING_PASSWORD',"
+                  " file=sys.stderr); raise SystemExit(1)")
+        wait = self.command(script, "--predicate", "stdout_regex:^[0-9a-f]{16}", "--interval", "1m")
+        for _ in range(waiting.MAX_ERRORS):
+            self.tick()
+            self.advance(minutes=2)
+        seen = self.wait_of(wait)
+        self.assertEqual(seen["state"], "needs_attention")
+        self.assertIn("exit 1: no TTY available for keyring", seen["reason"])
+
     def test_failed_json_command_reports_stderr(self) -> None:
         wait = self.command(
             "import sys; print('boom', file=sys.stderr); raise SystemExit(2)",
@@ -478,6 +489,14 @@ class ConditionTests(Case):
         self.tick()
         self.assertEqual(self.wait_of(miss)["state"], "waiting")
         self.assertEqual(self.wait_of(hit)["state"], "fired")
+
+    def test_command_stdout_regex_anchors_at_every_line(self) -> None:
+        script = "print('ID\\tDATE\\tFROM'); print('1a2568a8c4ad3b58\\t2026-12-09 10:42\\tAttila')"
+        hit = self.command(script, "--predicate", "stdout_regex:^[0-9a-f]{16}\\t")
+        whole = self.command(script, "--predicate", "stdout_regex:\\A[0-9a-f]{16}")
+        self.tick()
+        self.assertEqual(self.wait_of(hit)["state"], "fired")
+        self.assertEqual(self.wait_of(whole)["state"], "waiting")
 
     def test_command_json_eq(self) -> None:
         script = "print('{\"a\": {\"b\": [1, \"done\"]}}')"

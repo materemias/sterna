@@ -2377,13 +2377,17 @@ def _kill_group(process: subprocess.Popen, job: int | None = None) -> None:
             process.kill()
 
 
-def _predicate(predicate: str, code: int, stdout: str) -> tuple[bool, str]:
-    """(holds, error). A nonzero exit is "not yet" for `exit0` and for a regex
-    (`grep` exits 1 on a miss); JSON from a failed command can't be judged."""
+def _predicate(predicate: str, code: int, stdout: str, stderr: str = "") -> tuple[bool, str]:
+    """(holds, error). A nonzero exit is "not yet" for `exit0`, and for a regex
+    when it is silent (`grep` exits 1 on a miss); one that also wrote to stderr
+    failed. JSON from a failed command can't be judged.
+    A regex reads stdout like `grep`: `^` and `$` anchor at every line."""
     if predicate == "exit0":
         return code == 0, ""
     if predicate.startswith("stdout_regex:"):
-        return re.search(predicate.partition(":")[2], stdout) is not None, ""
+        if code != 0 and stderr:
+            return False, f"exit {code}"
+        return re.search(predicate.partition(":")[2], stdout, re.MULTILINE) is not None, ""
     if code != 0:
         return False, f"exit {code}"
     path, _, value = predicate.partition(":")[2].partition("=")
@@ -2433,7 +2437,7 @@ def _run_command(condition: dict) -> dict:
             "error": f"{error}: {detail}" if error and detail else error,
             "transient": release and code != 0 and _github().is_transient(f"{detail}\n{stdout}"),
         }
-    holds, error = _predicate(condition["predicate"], code, stdout)
+    holds, error = _predicate(condition["predicate"], code, stdout, detail)
     return {"holds": holds, "error": f"{error}: {detail}" if error and detail else error}
 
 

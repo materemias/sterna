@@ -6,6 +6,11 @@
 
 - About lists each part of the setup that is out of date, with the command that updates it.
 
+### Fixes
+
+- A `stdout_regex` check's `^` and `$` match at the start and end of every output line.
+- A `stdout_regex` check whose command exits nonzero with an error asks for attention after 5 tries.
+
 ## 2.0.0 (2026-12-04)
 
 ### Breaking
