@@ -160,7 +160,7 @@ KINDS = ("time", "command", "job", "pr", "release", "something", "later", "repea
 KIND_OPTIONS = {
     "time": {"at", "in_"},
     # `describe`: the agent writes the argv from these words (`write-check`).
-    "command": {"argv", "describe", "interval", "predicate", "expect_hit", "expect_miss", "tests"},
+    "command": {"argv", "describe", "interval", "predicate", "expect_hit", "expect_miss", "tests", "control_argv"},
     "job": {"close_on_success"},
     "pr": {"pr", "repo", "number", "until", "bots"},
     "release": {"repo", "interval"},
@@ -1472,13 +1472,16 @@ def _check_instruction(description: str) -> str:
         "Write a command that exits 0 exactly when it holds and non-zero otherwise, silently; when it can't tell"
         " (auth, network, a missing account), it prints why on stderr and exits non-zero, so the check fails"
         " instead of waiting forever. It runs without a shell, as an argv; "
-        + ("use powershell -NoProfile -Command '…' only when it needs pipes, and end it with"
-           " `if (…) { exit 0 } else { exit 1 }`: a pipeline that matches nothing still exits 0."
+        + ("when it needs pipes, write them to a .ps1 file, run it with powershell -NoProfile -File <file> <case>,"
+           " and end it with `if (…) { exit 0 } else { exit 1 }`: a pipeline that matches nothing still exits 0."
            if state_paths.WINDOWS
-           else "use sh -c '…' only when it needs pipes."),
-        "Run it once now against a case known to hold, then as it is, and show me both exit codes and outputs.",
-        "Then call the waitingfor tool with action add, kind command and argv, and nothing else but, for a script,"
-        " tests with a hit, a miss and an error case: the label, the interval and the rest come from my /wait check.",
+           else "use sh -c '…' sh <case> only when it needs pipes, reading the case as $1."),
+        "Take what picks the case (the query, the version) as one argument of its own, after the code,"
+        " so a positive control can swap it for a case known to hold now.",
+        "Run it once with that case and once as it is, and show me both exit codes and outputs.",
+        "Then call the waitingfor tool with action add, kind command, argv and control_argv (the argv with"
+        " that known case), and nothing else but, for a script, tests with a hit, a miss and an error case:"
+        " the label, the interval and the rest come from my /wait check.",
     ))
 
 
@@ -2320,9 +2323,13 @@ def _json_path(data: object, path: str) -> tuple[bool, object]:
     return True, data
 
 
-def _run_argv(argv: list[str], cwd: str | None, env: dict[str, str] | None = None) -> tuple[int | None, str, str]:
-    """(exit code, stdout, detail); no shell, and a timeout kills the whole group.
-    `detail` is the error without an exit code, else stderr's last line."""
+def _run_argv(
+    argv: list[str], cwd: str | None, env: dict[str, str] | None = None, timeout: float | None = None,
+) -> tuple[int | None, str, str]:
+    """(exit code, stdout, detail); no shell, and a timeout (COMMAND_TIMEOUT_S
+    unless given) kills the whole group. `detail` is the error without an
+    exit code, else stderr's last line."""
+    timeout = COMMAND_TIMEOUT_S if timeout is None else timeout
     group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if state_paths.WINDOWS
              else {"start_new_session": True})
     try:
@@ -2338,12 +2345,12 @@ def _run_argv(argv: list[str], cwd: str | None, env: dict[str, str] | None = Non
     # Windows has no process groups to signal: a job holds what the check starts.
     job = _job_holding(process) if state_paths.WINDOWS else None
     try:
-        stdout, stderr = process.communicate(timeout=COMMAND_TIMEOUT_S)
+        stdout, stderr = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         _kill_group(process, job)
         with contextlib.suppress(subprocess.TimeoutExpired):
             process.communicate(timeout=5)
-        return None, "", f"timed out after {COMMAND_TIMEOUT_S} s"
+        return None, "", f"timed out after {timeout:g} s"
     finally:
         if job:
             _kernel32().CloseHandle(job)
@@ -2424,11 +2431,13 @@ def _json_equal(actual: object, expected: object) -> bool:
     return not isinstance(actual, (dict, list)) and actual == expected
 
 
-def _run_command(condition: dict, env: dict[str, str] | None = None) -> dict:
+def _run_command(
+    condition: dict, env: dict[str, str] | None = None, timeout: float | None = None,
+) -> dict:
     cwd = condition.get("cwd")
     if not isinstance(cwd, str) or not cwd or not os.path.isabs(cwd):
         return {"holds": False, "error": "Command cwd is not a saved absolute directory; recreate this wait"}
-    return _judge_command(condition, *_run_argv(condition["argv"], cwd, env))
+    return _judge_command(condition, *_run_argv(condition["argv"], cwd, env, timeout))
 
 
 def _judge_command(condition: dict, code: int | None, stdout: str, detail: str) -> dict:
@@ -2459,26 +2468,60 @@ SCRIPT_RUNNERS = frozenset({
     "sh", "bash", "zsh", "dash", "ksh", "fish", "node", "bun", "deno", "perl", "ruby", "php",
     "uv", "uvx", "npx", "pwsh", "powershell", "cmd",
 })
+VERSIONED_RUNNER = re.compile(r"(python|pypy|node|ruby|perl|php|lua)[\d.]*")
+# Programs whose first operand is code: a filter or a script.
+CODE_TOOLS = frozenset({"jq", "yq", "awk", "gawk", "mawk", "sed", "lua"})
+# Shells that read `-c CODE NAME ARGS…`: NAME is their $0.
+POSIX_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
+# Shells that join everything after their program into one command line.
+JOINED_SHELLS = frozenset({"cmd", "powershell", "pwsh"})
+# Options whose value is code.
+CODE_OPTIONS = frozenset({"-c", "-e", "--eval", "-p", "--print", "-m", "--jq", "--template", "--expression", "--filter"})
+# Subcommands that run the operand after them (`uv run x`, `npx exec x`).
+RUN_SUBCOMMANDS = frozenset({"run", "exec", "x", "tool"})
+SCRIPT_SUFFIXES = (
+    ".py", ".sh", ".bash", ".zsh", ".fish", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".php", ".lua",
+    ".ps1", ".cmd", ".bat",
+)
 CHECK_OUTCOMES = ("hit", "miss", "error")
 CHECK_CASE_KEYS = {"name", "expect", "stubs", "env", "baseline"}
+# How long an add may spend proving its check, every run together.
+PROOF_TIMEOUT_S = 90
+
+
+def _program_name(arg: str) -> str:
+    return os.path.basename(arg).lower().removesuffix(".exe")
+
+
+def _runs_code(arg: str) -> bool:
+    """`arg` is a program that runs code given to it: an interpreter or a code tool."""
+    name = _program_name(arg)
+    return name in SCRIPT_RUNNERS or name in CODE_TOOLS or bool(VERSIONED_RUNNER.fullmatch(name))
 
 
 def _is_script(argv: list[str], cwd: str) -> bool:
-    """The check runs a script, not one program: an interpreter, a file that
-    starts with `#!`, a Windows script, or a pipeline in `WINDOWS_SHELL`."""
+    """The check runs a script, not one program: an interpreter, a `#!` file
+    of the user's own (given by its path, or on PATH under their home but not
+    in a virtualenv or node_modules), a Windows script, or a pipeline in
+    `WINDOWS_SHELL`."""
     line = _windows_command(argv)
     if line is not None:
         return bool(re.search(r"[|;\n]|&&", line))
-    name = os.path.basename(argv[0]).lower().removesuffix(".exe")
-    if name in SCRIPT_RUNNERS or re.fullmatch(r"(python|pypy)[\d.]*", name):
-        return True
-    if name.endswith((".cmd", ".bat", ".ps1", ".sh", ".py")):
+    name = _program_name(argv[0])
+    if _runs_code(argv[0]) or name.endswith(SCRIPT_SUFFIXES):
         return True
     path = argv[0] if os.path.dirname(argv[0]) else shutil.which(argv[0])
     if path is None:
         return False
+    path = os.path.realpath(os.path.join(cwd, path))
+    if not os.path.dirname(argv[0]):
+        # An installed tool's entry point is a `#!` file too.
+        real = Path(path)
+        if (not real.is_relative_to(Path.home()) or "node_modules" in real.parts
+                or (real.parent.parent / "pyvenv.cfg").exists()):
+            return False
     try:
-        with open(os.path.join(cwd, os.path.expanduser(path)), "rb") as file:
+        with open(path, "rb") as file:
             return file.read(2) == b"#!"
     except OSError:
         return False
@@ -2542,7 +2585,7 @@ def _write_stub(folder: Path, name: str, spec: dict) -> None:
     stub.chmod(0o755)
 
 
-def _run_case(condition: dict, case: dict) -> tuple[str, str]:
+def _run_case(condition: dict, case: dict, timeout: float) -> tuple[str, str]:
     """(outcome, what the run gave) of one test case: its stubs come first on
     PATH, its env on top of this one's, and the tick's own judging decides."""
     with tempfile.TemporaryDirectory(prefix="sterna-check-") as folder:
@@ -2550,7 +2593,7 @@ def _run_case(condition: dict, case: dict) -> tuple[str, str]:
             _write_stub(Path(folder), name, spec)
         env = {**os.environ, **case.get("env", {})}
         env["PATH"] = folder + os.pathsep + env.get("PATH", "")
-        result = _run_command(condition, env)
+        result = _run_command(condition, env, timeout)
     if result["error"]:
         return "error", result["error"]
     if condition["predicate"] == "changed":
@@ -2561,12 +2604,15 @@ def _run_case(condition: dict, case: dict) -> tuple[str, str]:
 
 def _prove_check(
     condition: dict, by: str, expect_hit: str | None, expect_miss: str | None, tests: list[dict],
+    control: list[str] | None,
 ) -> None:
     """Refuse a check not shown to work. Samples of stdout prove the predicate
     tells a hit from a miss; test cases run the argv itself against stubbed
-    programs. An agent's stdout_regex or json_eq check needs both samples, and
-    its script a hit, a miss and an error case."""
-    predicate = condition["predicate"]
+    programs; the positive control runs it for real on a case known to hold.
+    An agent's stdout_regex or json_eq check needs both samples, its script a
+    hit, a miss and an error case, and every agent check but `changed` the
+    control. What costs nothing is refused before anything runs."""
+    predicate, argv = condition["predicate"], condition["argv"]
     judged = predicate.startswith(("stdout_regex:", "json_eq:"))
     samples = {want: text for want, text in (("hit", expect_hit), ("miss", expect_miss)) if text is not None}
     if samples and not judged:
@@ -2581,12 +2627,10 @@ def _prove_check(
         got = "error" if error else "hit" if holds else "miss"
         if got != want:
             raise BadInput(f"the predicate gives {got} on expect_{want} {text[:200]!r}: fix the predicate")
-    if tests:
-        # A stub in place of the program the check runs would test the stub.
-        runner = os.path.basename(condition["argv"][0]).lower().removesuffix(".exe")
-        if any(name.lower() == runner for case in tests for name in case.get("stubs", {})):
-            raise BadInput(f"a test stub can't replace {runner}, the program the check runs")
-    if by == "agent" and _is_script(condition["argv"], condition["cwd"]):
+    runner = _program_name(argv[0])
+    if any(_program_name(name) == runner for case in tests for name in case.get("stubs", {})):
+        raise BadInput(f"a test stub can't replace {runner}, the program the check runs")
+    if by == "agent" and _is_script(argv, condition["cwd"]):
         missing = [outcome for outcome in CHECK_OUTCOMES if outcome not in {case["expect"] for case in tests}]
         if missing:
             raise BadInput(
@@ -2594,14 +2638,110 @@ def _prove_check(
                 "with stubs or env for what it calls (the error case: a stub that exits nonzero with a "
                 "message on stderr)",
             )
+    if control is not None and predicate == "changed":
+        raise BadInput("a changed check takes no control_argv: any new output fires it")
+    if control is None and by == "agent" and predicate != "changed":
+        raise BadInput(
+            "a command check needs control_argv, its positive control: the same argv with the argument "
+            "that picks the case (a query, a version, a PR number) swapped for one known to hold now, "
+            "such as an existing mail; the argv itself when it already holds",
+        )
+    problem = _control_problem(argv, control) if control is not None else None
+    if problem:
+        raise BadInput(f"bad control_argv: {problem}")
+    deadline = time.monotonic() + PROOF_TIMEOUT_S
+
+    def budget() -> float:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise BadInput(f"proving the check took over {PROOF_TIMEOUT_S} s; make it faster or its tests fewer")
+        return min(COMMAND_TIMEOUT_S, left)
+
     failed = []
     for index, case in enumerate(tests, 1):
-        got, seen = _run_case(condition, case)
+        got, seen = _run_case(condition, case, budget())
         if got != case["expect"]:
             name = case.get("name") or f"case {index}"
             failed.append(f"{name}: expected {case['expect']}, got {got}{f' ({seen})' if seen else ''}")
     if failed:
         raise BadInput("check tests failed:\n" + "\n".join(failed))
+    if control is None:
+        return
+    result = _run_command({**condition, "argv": control}, timeout=budget())
+    if result["error"]:
+        raise BadInput(f"the positive control failed: {result['error']}")
+    if not result["holds"]:
+        raise BadInput(
+            "the positive control didn't hold, so the check may never fire: fix the command, its "
+            "account or query, or the predicate, or pick a case that does hold",
+        )
+
+
+def _parse_control(text: str | None) -> list[str] | None:
+    """--control-argv, an argv like --argv's; None without it."""
+    return None if text is None else _parse_argv(text)
+
+
+def _control_problem(argv: list[str], control: list[str]) -> str | None:
+    """Why `control` doesn't run the same code as `argv` on another case: it
+    may change one argument, not code (`_code_positions`) and not an option."""
+    if len(control) != len(argv):
+        return f"it needs the check's {len(argv)} arguments, at most one of them changed"
+    changed = [index for index, (mine, theirs) in enumerate(zip(argv, control)) if mine != theirs]
+    if len(changed) > 1:
+        return f"it changes {len(changed)} arguments; change only the one that picks the case"
+    if not changed:
+        return None
+    index = changed[0]
+    if index in _code_positions(argv):
+        return f"argument {index + 1} is the program or its code; change the one that picks the case"
+    if control[index].startswith("-"):
+        return f"argument {index + 1} becomes an option; change it to another case"
+    return None
+
+
+def _code_positions(argv: list[str]) -> set[int]:
+    """The arguments that are code: the program, each interpreter or code
+    tool in it (`timeout 30 sh -c …`) with its script or inline code, the
+    value of a code option (`-c`, `--eval`, `--jq`), a POSIX shell's $0, and
+    anything named like a script file. cmd and PowerShell join the rest of
+    the line into their command, so it is all code; only the arguments after
+    `powershell -File script.ps1` are not."""
+    if _windows_command(argv) is not None:
+        return set(range(len(argv)))
+    pinned, wants_code, shell, index = {0}, False, False, 0
+    while index < len(argv):
+        arg = argv[index]
+        option = arg.split("=", 1)[0]
+        if _runs_code(arg):
+            name = _program_name(arg)
+            if name in JOINED_SHELLS:
+                rest = [part.lower() for part in argv[index:]]
+                end = rest.index("-file") + 2 if name != "cmd" and "-file" in rest else len(rest)
+                return pinned | set(range(index, min(index + end, len(argv))))
+            pinned.add(index)
+            wants_code, shell = True, name in POSIX_SHELLS
+        elif arg in CODE_OPTIONS:
+            # A POSIX shell's `-c CODE NAME`: NAME is its $0, not a program.
+            skip = 3 if shell and arg == "-c" else 2
+            pinned.update(range(index, index + skip))
+            wants_code = False
+            index += skip
+            continue
+        elif option in CODE_OPTIONS:
+            pinned.add(index)
+            wants_code = False
+        elif arg.startswith("-") and arg[:2] in CODE_OPTIONS:
+            # `-ec`, `-e'code'`: the code may follow, or be in it.
+            pinned.add(index)
+        elif arg.lower().endswith(SCRIPT_SUFFIXES):
+            pinned.add(index)
+            wants_code = False
+        elif wants_code and not arg.startswith("-"):
+            pinned.add(index)
+            wants_code = arg in RUN_SUBCOMMANDS
+        index += 1
+    return {position for position in pinned if position < len(argv)}
 
 
 def _run_verify(job: dict) -> dict:
@@ -4875,10 +5015,11 @@ def cmd_add(args: argparse.Namespace) -> dict:
             check["cwd"] = cwd
     if condition["type"] == "command":
         tests = _parse_check_tests(args.tests, condition["predicate"])
-        if described and tests:
-            raise BadInput("--tests needs --argv: the agent's write-check brings its tests")
+        control = _parse_control(args.control_argv)
+        if described and (tests or control is not None):
+            raise BadInput("--tests and --control-argv need --argv: the agent's write-check brings them")
         if not described:
-            _prove_check(condition, args.by, args.expect_hit, args.expect_miss, tests)
+            _prove_check(condition, args.by, args.expect_hit, args.expect_miss, tests, control)
 
     def apply(state: dict, now: datetime) -> dict:
         record = _ensure(state, session, pane, args.daemon)
@@ -5701,7 +5842,10 @@ def cmd_write_check(args: argparse.Namespace) -> dict:
     if found is None:
         raise BadInput("no check the user described is with the agent")
     condition = {**found[1]["condition"], "argv": argv}
-    _prove_check(condition, "agent", None, None, _parse_check_tests(args.tests, condition["predicate"]))
+    _prove_check(
+        condition, "agent", None, None, _parse_check_tests(args.tests, condition["predicate"]),
+        _parse_control(args.control_argv),
+    )
 
     def apply(state: dict, now: datetime) -> dict:
         record = state["sessions"].get(args.session)
@@ -6194,6 +6338,7 @@ def _parser() -> argparse.ArgumentParser:
     add.add_argument("--expect-hit")
     add.add_argument("--expect-miss")
     add.add_argument("--tests")
+    add.add_argument("--control-argv")
     add.add_argument("--what")
     _add_pr_options(add)
     # A PR's state for `pr`, the agent's words for `repeat`.
@@ -6224,6 +6369,7 @@ def _parser() -> argparse.ArgumentParser:
     write_check.add_argument("--session", type=_session_arg, required=True)
     write_check.add_argument("--argv", required=True)
     write_check.add_argument("--tests")
+    write_check.add_argument("--control-argv")
 
     retry = command("retry", cmd_retry)
     _add_target(retry)

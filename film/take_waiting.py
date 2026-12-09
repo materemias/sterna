@@ -92,13 +92,16 @@ SCRIPT = [
      "1. The jitter could push the delay below zero. Real: it's clamped at zero now.\n"
      "2. Nothing tested the retry cap. Added a test.\n\n"
      "Pushed b4e91c2 and resolved both threads."),
-    (JOB_LINE, {"action": "add", "kind": "command", "argv": ["billing-migrate", "status"],
+    (JOB_LINE, {"action": "add", "kind": "command", "argv": ["billing-migrate", "status", "current"],
                 "predicate": "stdout_regex:^finished", "interval": "5m", "label": "Billing migration finished",
+                "expect_hit": "finished: 14 tables, 2,301,442 rows\n", "expect_miss": "running: table 9 of 14\n",
+                "control_argv": ["billing-migrate", "status", "last"],
                 "note": "Report on the billing migration once it finishes",
                 "prompt": "The billing migration finished. Read `billing-migrate log`, compare the row counts "
                           "with the source, and report."},
-     "Set. Code runs `billing-migrate status` every 5 minutes, no tokens. When it says finished, Tern "
-     "reopens this session and I'll report. Safe to close."),
+     "Set. Code runs `billing-migrate status current` every 5 minutes, no tokens; last week's finished run "
+     "matched, so the check works. When it says finished, Tern reopens this session and I'll report. "
+     "Safe to close."),
     ("The billing migration finished", None,
      "The migration finished in 41 minutes: 14 tables, 2.3M rows, no errors. Row counts match the source "
      "on every table. Nothing left to do."),
@@ -296,7 +299,7 @@ class WaitingTake(base.Take):
         migrate.write_text(textwrap.dedent(f"""\
             #!/bin/sh
             # film/take_waiting.py: the staging migration, finished once the take says so.
-            [ -e {shlex.quote(str(self.migration_done))} ] && echo "finished: 14 tables, 2,301,442 rows" || echo "running: table 9 of 14"
+            [ "$2" = last ] || [ -e {shlex.quote(str(self.migration_done))} ] && echo "finished: 14 tables, 2,301,442 rows" || echo "running: table 9 of 14"
             """))
         for f in (omp, restore, gh, migrate):
             f.chmod(0o755)

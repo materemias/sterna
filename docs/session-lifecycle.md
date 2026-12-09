@@ -163,10 +163,11 @@ release, stays.
 **Command check from a description.** `/wait check the nightly job passed`
 saves the wait with your description as its label, parks the session and
 queues one prompt for its agent: write a command that exits 0 exactly when
-that holds, run it once on a case that holds, and register it. A command that
-runs a script (`sh -c`, `bash`, `python`, a `#!` file) is registered with
-test cases, a hit, a miss and an error, that run it against stubbed programs
-first; one that fails them is refused. It goes through the same queue as
+that holds, run it once on a case that holds, and register it with that case
+as its positive control. A command that runs a script (`sh -c`, `bash`,
+`python`, a `#!` file given by its path) is also registered with test cases, a
+hit, a miss and an error, that run it against stubbed programs first; one that
+fails them is refused. It goes through the same queue as
 other prompts, so a session closed before the agent wrote the command is
 reopened for it. Until then the wait is pending and nothing runs; once
 registered, the command shows above the composer (`Check: <command> every
@@ -180,9 +181,14 @@ to stderr has failed; a silent nonzero exit only means not yet. The first check
 runs in Tern's environment, not your shell's, so a variable only your shell
 exports is missing there: if that first check fails, the wait comes back to
 you at once. Once a check has worked, it comes back after 5 failures in a row.
-An agent's own check is refused unless it shows it works: a regex or JSON
-check needs an output it matches and one it doesn't, and a script needs the
-hit, miss and error test cases above.
+An agent's own check is refused unless it shows it works. Every one but a
+`changed` check needs a positive control: the same command, run for real when
+it is added, with the one argument that picks the case (a query, a version)
+swapped for a case known to hold now, such as an existing mail. The swap may
+not touch the program, its script or inline code, and may not swap in an
+option. If the predicate doesn't hold on the control, the check could never
+fire, and it is refused. A regex or JSON check also needs an output it matches
+and one it doesn't, and a script the hit, miss and error test cases above.
 
 Command checks capture their directory when the wait is added: an explicit
 `add --cwd` overrides the known session project directory; otherwise, the

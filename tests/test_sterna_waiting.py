@@ -425,13 +425,102 @@ class ConditionTests(Case):
             "--expect-miss", "pending", expect=2,
         )
         self.assertIn("gives error on expect_miss", no_json["error"])
-        added = self.add(*base[3:], "--predicate", line_start, "--expect-hit", listing, "--expect-miss", header)
+        # Prints its argument, or OUT; with CHECK_FAIL set, the message on stderr and exit 1.
+        printed = [sys.executable, "-c", (
+            "import os, sys; os.environ.get('CHECK_FAIL') and sys.exit(os.environ['CHECK_FAIL']); "
+            "print(os.environ.get('OUT', sys.argv[1]), end='')"
+        ), header]
+        tests = [{"expect": "hit", "env": {"OUT": listing}}, {"expect": "miss", "env": {"OUT": header}},
+                 {"expect": "error", "env": {"CHECK_FAIL": "no token"}}]
+        added = self.add(
+            *base[3:5], "--argv", json.dumps(printed), "--by", "agent", "--predicate", line_start,
+            "--expect-hit", listing, "--expect-miss", header, "--tests", json.dumps(tests),
+            "--control-argv", json.dumps([*printed[:-1], listing]),
+        )
         self.assertEqual(added["state"], "waiting")
+
+    def test_an_agent_check_needs_a_positive_control_that_holds(self) -> None:
+        # Holds when its one argument is yes, or VERDICT says so; with CHECK_FAIL set, it fails.
+        argv = [sys.executable, "-c", (
+            "import os, sys; os.environ.get('CHECK_FAIL') and sys.exit(os.environ['CHECK_FAIL']); "
+            "sys.exit((os.environ.get('VERDICT') or sys.argv[1]) != 'yes')"
+        ), "no"]
+        tests = [{"expect": "hit", "env": {"VERDICT": "yes"}}, {"expect": "miss", "env": {"VERDICT": "no"}},
+                 {"expect": "error", "env": {"CHECK_FAIL": "no token"}}]
+        base = ("add", "--session", SID, "--kind", "command", "--by", "agent", "--argv", json.dumps(argv),
+                "--tests", json.dumps(tests))
+        for name, control, error in (
+            ("missing", None, "needs control_argv"),
+            ("never holds", [*argv[:-1], "maybe"], "positive control didn't hold"),
+            ("changes the code", [sys.executable, "-c", "pass", "no"], "argument 3 is the program or its code"),
+            ("changes two arguments", [sys.executable, "-c", "pass", "yes"], "changes 2 arguments"),
+            ("adds an argument", [*argv, "yes"], "needs the check's 4 arguments"),
+            ("swaps in an option", [*argv[:-1], "--help"], "becomes an option"),
+        ):
+            with self.subTest(name):
+                given = () if control is None else ("--control-argv", json.dumps(control))
+                self.assertIn(error, self.run_cli(*base, *given, expect=2)["error"])
+        self.assertFalse(waiting._state_path().exists(), "a refused check was saved")
+        self.add(*base[3:], "--control-argv", json.dumps([*argv[:-1], "yes"]))
+        holds = ["git", "--version"]
+        self.add("--kind", "command", "--by", "agent", "--argv", json.dumps(holds), "--control-argv", json.dumps(holds))
+        changed = self.add("--kind", "command", "--by", "agent", "--argv", json.dumps(holds), "--predicate", "changed")
+        self.assertEqual(changed["state"], "waiting")
+        refused = self.run_cli(
+            *base[:5], "--by", "agent", "--argv", json.dumps(holds), "--predicate", "changed",
+            "--control-argv", json.dumps(holds), expect=2,
+        )
+        self.assertIn("changed check takes no control_argv", refused["error"])
+
+    def test_a_control_may_swap_only_the_argument_that_picks_the_case(self) -> None:
+        for argv, index, allowed in (
+            (["gog", "gmail", "search", "from:a", "--account", "me"], 3, True),
+            (["sh", "-c", "gog search \"$1\"", "sh", "from:a"], 4, True),
+            (["sh", "-c", "exit 1", "sh", "from:a"], 2, False),
+            (["sh", "-c", "exit 1", "sh", "from:a"], 3, False),
+            (["bash", "-o", "pipefail", "-c", "exit 1"], 4, False),
+            (["timeout", "30", "sh", "-c", "exit 1"], 4, False),
+            (["env", "sh", "-c", "exit 1"], 3, False),
+            (["python3", "-W", "ignore", "check.py", "q"], 3, False),
+            (["python3", "-W", "ignore", "check.py", "q"], 4, True),
+            (["uv", "run", "python", "check.py", "q"], 3, False),
+            (["uv", "run", "--with", "requests", "check.py", "q"], 4, False),
+            (["deno", "run", "check.ts", "q"], 2, False),
+            (["node", "--eval=process.exit(1)", "q"], 2, True),
+            (["gh", "pr", "view", "12", "--jq", ".state"], 5, False),
+            (["gh", "pr", "view", "12", "--jq", ".state"], 3, True),
+            (["jq", "-e", ".ok", "status.json"], 2, False),
+            (["cmd", "/c", "exit 1", "q"], 3, False),
+            (["powershell", "-NoProfile", "-File", "check.ps1", "q"], 3, False),
+            (["powershell", "-NoProfile", "-File", "check.ps1", "q"], 4, True),
+            (["powershell", "-Command", "exit 1", "q"], 3, False),
+        ):
+            with self.subTest(argv=argv, index=index):
+                control = [*argv[:index], "case", *argv[index + 1:]]
+                self.assertEqual(waiting._control_problem(argv, control) is None, allowed)
+
+    @unittest.skipIf(WINDOWS, "a #! file is a POSIX script")
+    def test_a_script_of_the_users_own_on_path_needs_tests_an_installed_tool_does_not(self) -> None:
+        home = self.root / "home"
+        mine, venv = home / ".local" / "bin", home / ".local" / "share" / "uv" / "tools" / "x"
+        for folder, name in ((mine, "check-mail"), (venv / "bin", "tool")):
+            folder.mkdir(parents=True)
+            (folder / name).write_text("#!/bin/sh\nexit 1\n")
+            (folder / name).chmod(0o755)
+        (venv / "pyvenv.cfg").write_text("")
+        path = os.pathsep.join((str(mine), str(venv / "bin"), os.environ.get("PATH", "")))
+        with mock.patch.dict(os.environ, {"HOME": str(home), "PATH": path}):
+            self.assertTrue(waiting._is_script(["check-mail", "q"], str(self.root)))
+            self.assertFalse(waiting._is_script(["tool", "q"], str(self.root)))
+            self.assertFalse(waiting._is_script(["git", "status"], str(self.root)))
 
     @unittest.skipIf(WINDOWS, "the script under test is POSIX sh")
     def test_an_agent_script_must_pass_a_hit_a_miss_and_an_error_case(self) -> None:
-        silent = 'v=$(curl -fsS https://aur.example/v 2>/dev/null) && [ "$v" = new ] && echo "$v"'
-        loud = 'v=$(curl -fsS https://aur.example/v) || { echo "lookup failed" >&2; exit 1; }; [ "$v" = new ] && echo "$v"'
+        silent = 'v=$(curl -fsS "$1" 2>/dev/null) && [ "$v" = new ] && echo "$v"'
+        loud = 'v=$(curl -fsS "$1") || { echo "lookup failed" >&2; exit 1; }; [ "$v" = new ] && echo "$v"'
+        url = "https://aur.example/v"
+        known = self.root / "v"
+        known.write_text("new")
         cases = json.dumps([
             {"expect": "hit", "stubs": {"curl": {"stdout": "new"}}},
             {"expect": "miss", "stubs": {"curl": {"stdout": "old"}}},
@@ -440,30 +529,26 @@ class ConditionTests(Case):
         ])
         base = ("--kind", "command", "--predicate", "stdout_regex:\\S", "--by", "agent",
                 "--expect-hit", "new\n", "--expect-miss", "")
-        untested = self.run_cli("add", "--session", SID, *base, "--argv", json.dumps(["sh", "-c", loud]), expect=2)
+
+        def check(script: str) -> tuple[str, ...]:
+            """The script on the watched URL, its control on one that holds now."""
+            return ("--argv", json.dumps(["sh", "-c", script, "sh", url]),
+                    "--control-argv", json.dumps(["sh", "-c", script, "sh", known.as_uri()]))
+
+        untested = self.run_cli("add", "--session", SID, *base, *check(loud), expect=2)
         self.assertIn("needs a hit, miss, error case", untested["error"])
         variant = json.loads(cases)[:2] + [{"expect": "error", "argv": ["sh", "-c", "echo boom >&2; exit 1"]}]
-        dodged = self.run_cli(
-            "add", "--session", SID, *base, "--argv", json.dumps(["sh", "-c", loud]),
-            "--tests", json.dumps(variant), expect=2,
-        )
+        dodged = self.run_cli("add", "--session", SID, *base, *check(loud), "--tests", json.dumps(variant), expect=2)
         self.assertIn("unknown test case keys: argv", dodged["error"])
         never = loud.replace('[ "$v" = new ]', '[ "$v" = never ]')
-        unfired = self.run_cli(
-            "add", "--session", SID, *base, "--argv", json.dumps(["sh", "-c", never]), "--tests", cases, expect=2,
-        )
+        unfired = self.run_cli("add", "--session", SID, *base, *check(never), "--tests", cases, expect=2)
         self.assertIn("case 1: expected hit, got miss", unfired["error"])
         faked = [{**case, "stubs": {"sh": {"stdout": "new"}}} for case in json.loads(cases)]
-        stubbed = self.run_cli(
-            "add", "--session", SID, *base, "--argv", json.dumps(["sh", "-c", never]),
-            "--tests", json.dumps(faked), expect=2,
-        )
+        stubbed = self.run_cli("add", "--session", SID, *base, *check(never), "--tests", json.dumps(faked), expect=2)
         self.assertIn("can't replace sh", stubbed["error"])
-        swallowed = self.run_cli(
-            "add", "--session", SID, *base, "--argv", json.dumps(["sh", "-c", silent]), "--tests", cases, expect=2,
-        )
+        swallowed = self.run_cli("add", "--session", SID, *base, *check(silent), "--tests", cases, expect=2)
         self.assertIn("no network: expected error, got miss", swallowed["error"])
-        added = self.add(*base, "--argv", json.dumps(["sh", "-c", loud]), "--tests", cases)
+        added = self.add(*base, *check(loud), "--tests", cases)
         self.assertEqual(added["state"], "waiting")
 
     def test_failed_json_command_reports_stderr(self) -> None:
@@ -5415,15 +5500,16 @@ class ResumeTests(Case):
     def test_a_described_check_closed_before_its_command_is_reopened_to_write_it(self) -> None:
         self.closed()
         wait = self.add(
-            "--kind", "command", "--describe", "the deploy is green", "--prompt", "tell me",
+            "--kind", "command", "--describe", "the deploy is green", "--prompt", "tell me", "--cwd", str(self.root),
         )["id"]
         self.assertEqual(self.session()["close"]["verdict"], "safe")
         prompt = self.back_with_the_prompt()
         self.assertTrue(prompt["check"])
         self.assertEqual(prompt["text"], waiting._check_instruction("the deploy is green"))
         self.assertEqual(self.wait_of(wait)["state"], "pending")
-        written = self.run_cli("write-check", "--session", SID, "--argv", '["true"]')["wait"]
-        self.assertEqual((written["state"], written["condition"]["argv"]), ("waiting", ["true"]))
+        argv = '["git", "--version"]'
+        written = self.run_cli("write-check", "--session", SID, "--argv", argv, "--control-argv", argv)["wait"]
+        self.assertEqual((written["state"], written["condition"]["argv"]), ("waiting", ["git", "--version"]))
 
     def test_a_reboot_gives_a_session_that_never_came_up_a_fresh_resume(self) -> None:
         wait = self.fired_prompt()
@@ -5803,15 +5889,17 @@ class DescribedCheckTests(Case):
         {"expect": "miss", "env": {"DEPLOY": "red"}},
         {"expect": "error", "env": {"CHECK_FAIL": "no token"}},
     ])
-    # Holds once DEPLOY is green; with CHECK_FAIL set, the message on stderr and exit 1.
+    # Holds once its argument, or DEPLOY, is green; with CHECK_FAIL set, the message on stderr and exit 1.
     NOT_YET = [sys.executable, "-c", (
         "import os, sys; os.environ.get('CHECK_FAIL') and sys.exit(os.environ['CHECK_FAIL']); "
-        "sys.exit(os.environ.get('DEPLOY') != 'green')"
-    )]
+        "sys.exit(os.environ.get('DEPLOY', sys.argv[1]) != 'green')"
+    ), "red"]
 
-    def write(self, argv: list[str], expect: int = 0) -> dict:
+    def write(self, argv: list[str], expect: int = 0, control: list[str] | None = None) -> dict:
+        """write-check with its proof: the control swaps the last argument for green."""
         return self.run_cli(
-            "write-check", "--session", SID, "--argv", json.dumps(argv), "--tests", self.PROVEN, expect=expect,
+            "write-check", "--session", SID, "--argv", json.dumps(argv), "--tests", self.PROVEN,
+            "--control-argv", json.dumps(control or [*argv[:-1], "green"]), expect=expect,
         )
 
     def test_it_waits_unchecked_until_the_agent_writes_the_command(self) -> None:
@@ -5849,7 +5937,7 @@ class DescribedCheckTests(Case):
         self.describe()
         self.deliver()
         never = [sys.executable, "-c", "import os, sys; sys.exit(os.environ.get('CHECK_FAIL') or 1)"]
-        refused = self.write(never, expect=2)
+        refused = self.write(never, expect=2, control=never)
         self.assertIn("case 1: expected hit, got miss", refused["error"])
         self.assertEqual(self.wait_of(self.state()["sessions"][SID]["waits"][0]["id"])["state"], "pending")
 
@@ -7356,7 +7444,7 @@ const queue = () => state().sessions?.[SID]?.prompt_queue ?? [];
 await until(() => queue()[0]?.state === "delivered");
 const sent = branch.map((entry) => entry.message.content);
 const extra = await tool.execute("t1", { action: "add", kind: "command", argv: ["true"], label: "x" }, null, null, ctx).catch((error) => error.message);
-await tool.execute("t2", { action: "add", kind: "command", argv: ["true"] }, null, null, ctx);
+await tool.execute("t2", { action: "add", kind: "command", argv: ["git", "--version"], control_argv: ["git", "--version"] }, null, null, ctx);
 handlers.session_shutdown();
 const waits = state().sessions[SID].waits.map((wait) => ({
     state: wait.state, argv: wait.condition.argv, label: wait.label, interval: wait.condition.interval_s, prompt: wait.prompt,
@@ -7372,9 +7460,9 @@ class ExtensionDescribedCheckTests(unittest.TestCase):
         with scratch_omp() as (_, env):
             answer = run_extension_driver(self, DESCRIBED_CHECK_DRIVER, SID=SID, **env)
         self.assertEqual(answer["sent"], [waiting._check_instruction("the deploy is green")])
-        self.assertIn("call it again with action, kind, argv and, for a script, tests, without label", answer["extra"])
+        self.assertIn("call it again with action, kind, argv, control_argv and, for a script, tests, without label", answer["extra"])
         self.assertEqual(answer["waits"], [{
-            "state": "waiting", "argv": ["true"], "label": "the deploy is green", "interval": 600,
+            "state": "waiting", "argv": ["git", "--version"], "label": "the deploy is green", "interval": 600,
             "prompt": "tell me",
         }])
         self.assertEqual(answer["queue"], 0)

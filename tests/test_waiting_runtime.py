@@ -509,19 +509,24 @@ class WaitingRuntimeTests(unittest.TestCase):
         prompt = self.cli("claim-prompts", "--session", SID)["prompts"][0]
         self.assertTrue(prompt["check"])
         self.cli("ack", "--action", prompt["action"], "--result", "delivered")
+        # Reads the status file its argument names; STATUS stands in for it in the tests.
         argv = [sys.executable, "-c", (
             "import os, sys; from pathlib import Path; "
             "os.environ.get('CHECK_FAIL') and sys.exit(os.environ['CHECK_FAIL']); "
             "Path('checked').write_text(str(Path.cwd())); "
-            "status = os.environ.get('STATUS') or Path('status').read_text().strip(); "
+            "status = os.environ.get('STATUS') or Path(sys.argv[1]).read_text().strip(); "
             "raise SystemExit(status != 'ready')"
-        )]
+        ), "status"]
         proven = [
             {"expect": "hit", "env": {"STATUS": "ready"}},
             {"expect": "miss", "env": {"STATUS": "pending"}},
             {"expect": "error", "env": {"CHECK_FAIL": "no token"}},
         ]
-        self.cli("write-check", "--session", SID, "--argv", json.dumps(argv), "--tests", json.dumps(proven))
+        (self.project / "last-release").write_text("ready")
+        self.cli(
+            "write-check", "--session", SID, "--argv", json.dumps(argv), "--tests", json.dumps(proven),
+            "--control-argv", json.dumps([*argv[:-1], "last-release"]),
+        )
         self.cli("event", "--type", "turn_finished", "--session", SID)
         self.tick(seconds=1)
         self.assertEqual(self.saved_wait(wait)["state"], "waiting")

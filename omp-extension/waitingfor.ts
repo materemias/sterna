@@ -36,6 +36,8 @@ const WIDGET = "waitingfor";
 const PANEL = "waitingfor-panel";
 const HEALTH = "waitingfor-health";
 const CLI_TIMEOUT_MS = 30_000;
+/** An add or write-check of a command proves it first: PROOF_TIMEOUT_S in the CLI, and a margin. */
+const PROOF_CLI_TIMEOUT_MS = 120_000;
 const GH_TIMEOUT_MS = 15_000;
 /** A guess for a prefill must not hold the next dialog for long. */
 const GH_GUESS_MS = 3_000;
@@ -232,9 +234,10 @@ function run(file: string, args: string[], options: { timeout: number; cwd?: str
 
 /** One CLI command: its JSON answer, or an Error with the CLI's own message. */
 async function cli(args: string[]) {
-	const { stdout, stderr, message, timedOut } = await run(PYTHON[0], [...PYTHON.slice(1), CLI, ...args], { timeout: CLI_TIMEOUT_MS });
+	const timeout = args[0] === "add" || args[0] === "write-check" ? PROOF_CLI_TIMEOUT_MS : CLI_TIMEOUT_MS;
+	const { stdout, stderr, message, timedOut } = await run(PYTHON[0], [...PYTHON.slice(1), CLI, ...args], { timeout });
 	// Killed mid-write, it may have saved the change already: a blind retry could add it twice.
-	if (timedOut) throw new Error(`sterna_waiting.py timed out after ${CLI_TIMEOUT_MS / 1000} s; the change may have been saved: call list before retrying`);
+	if (timedOut) throw new Error(`sterna_waiting.py timed out after ${timeout / 1000} s; the change may have been saved: call list before retrying`);
 	let answer;
 	try {
 		answer = JSON.parse(stdout);
@@ -929,6 +932,7 @@ async function toolAddArgs(params, session: string, cwd: string): Promise<string
 	}
 	if (params.argv) args.push(`--argv=${JSON.stringify(params.argv)}`);
 	if (params.tests) args.push(`--tests=${JSON.stringify(params.tests)}`);
+	if (params.control_argv) args.push(`--control-argv=${JSON.stringify(params.control_argv)}`);
 	if (params.kind === "pr") args.push(...(await toolPrTarget(params, cwd)));
 	if (params.kind === "release") args.push(`--repo=${params.repo ?? (await cwdRepo(cwd))}`);
 	return args;
@@ -2080,8 +2084,8 @@ export default function (pi) {
 			"Kinds: pr for a known PR's review_on_head, ready, merged, released, or activity (the next comment, review, merge or close from someone other than the user); release for a repo's next release; command for anything else code can check; time to come back after in or at a clock time (for tomorrow morning, pick a time such as 09:00 yourself); repeat to send prompt on a timer, with until for its stop condition; something for what code can't watch, such as a person's reply, named by what: it never fires and the user stops it or clears its text; later for when the user has time.",
 			"Parking (park on add or babysit_pr, or action park) only takes this session's pane off its tab; it keeps running until the user opens it again, so parking is always safe. Park when the user asks you to set the session aside. Never close the session yourself. Outside Tern nothing parks, and the result says so.",
 			"snooze parks this session until in or at, then brings it back to a tab by itself; use it only when the user asks to snooze the session. Outside Tern it does nothing, and the result says to ask the user for /wait snooze.",
-			"When the user's /wait check asked you for a command, call add with kind command and argv only (and tests, for a script): it becomes their check.",
-			"A command check must provably work. Before adding one, run the command yourself once against a case known to match (an existing mail, an older release, a merged PR) and confirm the predicate holds on its output; then the real one. Prove it in the add: stdout_regex and json_eq need expect_hit and expect_miss, copied from real output; a script (sh -c, bash, python, a #! file) needs tests with a hit, a miss and an error case, its outside programs stubbed. Report failures on stderr with a nonzero exit, never silently: a silent nonzero exit means not yet, so a broken check would never fire. The first check runs in the Tern daemon's environment, which may lack variables exported in your shell; if it fails, the wait needs the user at once.",
+			"When the user's /wait check asked you for a command, call add with kind command, argv and control_argv only (and tests, for a script): it becomes their check.",
+			"A command check must provably work, and the add refuses one that doesn't show it. control_argv is its positive control: the same argv with the one argument that picks the case (a query, a version, a PR number) swapped for a case known to hold now, such as an existing mail; it runs for real at add time and its predicate must hold. It may not change the program, its code or script, nor swap in an option, so write the check to take its case as an argument of its own (sh -c '…' sh <case>); give the argv itself when the check already holds. stdout_regex and json_eq also need expect_hit and expect_miss, copied from real output; a script (sh -c, bash, python, a #! file of yours) needs tests with a hit, a miss and an error case, its outside programs stubbed, even a changed one. A changed check takes no control_argv. Report failures on stderr with a nonzero exit, never silently: a silent nonzero exit means not yet, so a broken check would never fire. The first check runs in the Tern daemon's environment, which may lack variables exported in your shell; if it fails, the wait needs the user at once.",
 		].join("\n"),
 		parameters: z.object({
 			action: z.enum(["add", "babysit_pr", "list", "stop", "end_repeat", "park", "snooze"]).describe("What to do; list shows the open waits, stop ends one by its id"),
@@ -2116,6 +2120,10 @@ export default function (pi) {
 				)
 				.optional()
 				.describe("command: test cases run on argv before the wait is added; a script needs a hit, a miss and an error case"),
+			control_argv: z
+				.array(z.string())
+				.optional()
+				.describe("command: the positive control, argv with the argument that picks the case swapped for one known to hold now; run for real at add time; required for every check but changed"),
 			what: z.string().optional().describe("something: what you wait for"),
 			pr: z.string().optional().describe("pr, babysit_pr: URL, O/R#N, or a number in this repo"),
 			repo: z.string().optional().describe("pr, babysit_pr: O/R, with number; release: the O/R whose next release to wait for"),
@@ -2163,9 +2171,9 @@ export default function (pi) {
 			let args;
 			// The user's described check this call writes; a failed write keeps it for the agent's retry.
 			const check = checkWritten(c, params);
-			const extra = check ? Object.keys(params).filter((name) => params[name] !== undefined && !["action", "kind", "argv", "tests"].includes(name)) : [];
+			const extra = check ? Object.keys(params).filter((name) => params[name] !== undefined && !["action", "kind", "argv", "tests", "control_argv"].includes(name)) : [];
 			if (extra.length > 0) {
-				throw new Error(`This add writes the user's /wait check, which sets the rest: call it again with action, kind, argv and, for a script, tests, without ${extra.join(", ")}. The command must exit 0 when it holds.`);
+				throw new Error(`This add writes the user's /wait check, which sets the rest: call it again with action, kind, argv, control_argv and, for a script, tests, without ${extra.join(", ")}. The command must exit 0 when it holds.`);
 			}
 			// Only a Tern pane can be parked: outside Tern the CLI isn't asked, and the result says so.
 			const parking = params.action === "park" || (params.park === true && ["add", "babysit_pr"].includes(params.action));
@@ -2173,7 +2181,14 @@ export default function (pi) {
 			switch (params.action) {
 				case "add":
 					args = check
-						? ["write-check", "--session", session, `--argv=${JSON.stringify(params.argv)}`, ...(params.tests ? [`--tests=${JSON.stringify(params.tests)}`] : [])]
+						? [
+								"write-check",
+								"--session",
+								session,
+								`--argv=${JSON.stringify(params.argv)}`,
+								...(params.tests ? [`--tests=${JSON.stringify(params.tests)}`] : []),
+								...(params.control_argv ? [`--control-argv=${JSON.stringify(params.control_argv)}`] : []),
+							]
 						: [...(await toolAddArgs(params, session, c.cwd)), ...park];
 					break;
 				case "babysit_pr":

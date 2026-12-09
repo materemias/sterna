@@ -11,6 +11,7 @@
 - A `stdout_regex` check's `^` and `$` match at the start and end of every output line.
 - A command check whose first run fails comes back to you at once.
 - Any command check that exits nonzero with an error on stderr counts as failed, not as not yet.
+- An agent's command check is refused unless it holds on a real case known to hold.
 - An agent's regex, JSON or script check is refused until its samples and test cases pass.
 
 ## 2.0.0 (2026-12-04)
