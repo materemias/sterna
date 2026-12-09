@@ -2497,6 +2497,7 @@ class Grammar(NamedTuple):
     subcommands: frozenset[str] = frozenset()  # first operands that make the next one a program: uv run
     skip: frozenset[str] = frozenset()  # first operands passed on the way: uv tool, yq eval
     assignments: bool = False  # NAME=VALUE operands before its program: env
+    repeats: bool = False  # takes code from several code options, each pinned: perl -e A -e B
 
 
 def _options(*names: str) -> frozenset[str]:
@@ -2535,13 +2536,16 @@ GRAMMARS = {
         then="code", preload=_options("--preload"), owns_rest=True, subcommands=_options("run", "eval"),
         values=_options("-c", "--config", "-L", "--log-level", "--import-map", "--env-file", "--location", "--seed", "--v8-flags"),
     ),
-    "perl": Grammar(then="code", code=_options("-e", "-E"), preload=_options("-M", "-m", "-I"), attached="ilx0CdDV", owns_rest=True),
+    "perl": Grammar(
+        then="code", code=_options("-e", "-E"), preload=_options("-M", "-m", "-I"), attached="ilx0CdDV",
+        owns_rest=True, repeats=True,
+    ),
     "ruby": Grammar(
         then="code", code=_options("-e"), preload=_options("-r", "-I"), values=_options("-C", "-E", "--encoding"),
-        attached="ixKW0T", owns_rest=True,
+        attached="ixKW0T", owns_rest=True, repeats=True,
     ),
     "php": Grammar(then="code", code=_options("-r", "-f", "-B", "-R", "-F", "-E"), values=_options("-d", "-c", "-z"), owns_rest=True),
-    "lua": Grammar(then="code", code=_options("-e"), preload=_options("-l"), owns_rest=True),
+    "lua": Grammar(then="code", code=_options("-e"), preload=_options("-l"), owns_rest=True, repeats=True),
     "uv": Grammar(
         values=_options("-p", "--python", "--with", "--with-editable", "--with-requirements", "--project", "--directory",
                         "--env-file", "--extra", "--group", "--index", "--default-index", "--from", "--package",
@@ -2882,7 +2886,7 @@ def _scan(argv: list[str], index: int, grammar: Grammar, pinned: set[int]) -> in
         """A code option stood for the code operand: does the program's code end there?"""
         nonlocal then
         if then in ("code", "program"):
-            if grammar.owns_rest:
+            if grammar.owns_rest and not grammar.repeats:
                 return True
             then = "data"
         return False

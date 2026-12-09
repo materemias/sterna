@@ -517,6 +517,10 @@ class ConditionTests(Case):
             (["sh", "-e", "-c", "exit 1", "sh", "q"], 5, True),
             (["bash", "-lc", "exit 1", "bash", "q"], 4, True),
             (["node", "--require", "./hook", "check", "q"], 2, False),
+            (["perl", "-e", ";", "-e", "exit 1"], 4, False),
+            (["ruby", "-e", "x=1", "-e", "exit 1", "q"], 4, False),
+            (["ruby", "-e", "x=1", "-e", "exit 1", "q"], 5, True),
+            (["lua", "-e", "x=1", "-e", "os.exit(1)"], 4, False),
             (["test", "-e", "/tmp/done"], 2, True),
             (["ssh", "host", "test -e /done"], 2, False),
             # Data named like a program or a script is data.
