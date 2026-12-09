@@ -2710,6 +2710,10 @@ def _code_positions(argv: list[str]) -> set[int]:
     if _windows_command(argv) is not None:
         return set(range(len(argv)))
     pinned, wants_code, shell, index = {0}, False, False, 0
+    # An option before an interpreter's script may take a value (`python -W
+    # ignore x`): without a code option after it, which operand is the script
+    # can't be told, so the rest of the line counts as code.
+    options_before = False
     while index < len(argv):
         arg = argv[index]
         option = arg.split("=", 1)[0]
@@ -2720,7 +2724,7 @@ def _code_positions(argv: list[str]) -> set[int]:
                 end = rest.index("-file") + 2 if name != "cmd" and "-file" in rest else len(rest)
                 return pinned | set(range(index, min(index + end, len(argv))))
             pinned.add(index)
-            wants_code, shell = True, name in POSIX_SHELLS
+            wants_code, shell, options_before = True, name in POSIX_SHELLS, False
         elif arg in CODE_OPTIONS:
             # A POSIX shell's `-c CODE NAME`: NAME is its $0, not a program.
             skip = 3 if shell and arg == "-c" else 2
@@ -2738,8 +2742,12 @@ def _code_positions(argv: list[str]) -> set[int]:
             pinned.add(index)
             wants_code = False
         elif wants_code and not arg.startswith("-"):
+            if options_before and not any(rest.split("=", 1)[0] in CODE_OPTIONS for rest in argv[index + 1:]):
+                return pinned | set(range(index, len(argv)))
             pinned.add(index)
             wants_code = arg in RUN_SUBCOMMANDS
+        elif wants_code:
+            options_before = True
         index += 1
     return {position for position in pinned if position < len(argv)}
 
