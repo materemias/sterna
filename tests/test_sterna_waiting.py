@@ -447,7 +447,18 @@ class ConditionTests(Case):
             "add", "--session", SID, *base, "--argv", json.dumps(["sh", "-c", loud]),
             "--tests", json.dumps(variant), expect=2,
         )
-        self.assertIn("needs a error case", dodged["error"])
+        self.assertIn("unknown test case keys: argv", dodged["error"])
+        never = loud.replace('[ "$v" = new ]', '[ "$v" = never ]')
+        unfired = self.run_cli(
+            "add", "--session", SID, *base, "--argv", json.dumps(["sh", "-c", never]), "--tests", cases, expect=2,
+        )
+        self.assertIn("case 1: expected hit, got miss", unfired["error"])
+        faked = [{**case, "stubs": {"sh": {"stdout": "new"}}} for case in json.loads(cases)]
+        stubbed = self.run_cli(
+            "add", "--session", SID, *base, "--argv", json.dumps(["sh", "-c", never]),
+            "--tests", json.dumps(faked), expect=2,
+        )
+        self.assertIn("can't replace sh", stubbed["error"])
         swallowed = self.run_cli(
             "add", "--session", SID, *base, "--argv", json.dumps(["sh", "-c", silent]), "--tests", cases, expect=2,
         )
@@ -5786,14 +5797,17 @@ class DescribedCheckTests(Case):
     def describe(self, *argv: str) -> str:
         return self.add("--kind", "command", "--describe", self.DESCRIPTION, "--interval", "10m", *argv)["id"]
 
-    # The agent's proof for a written Python check: each outcome from a variant.
+    # The agent's proof for a written Python check, every case on the real argv.
     PROVEN = json.dumps([
-        {"expect": "hit", "argv": [sys.executable, "-c", "pass"]},
-        {"expect": "miss"},
+        {"expect": "hit", "env": {"DEPLOY": "green"}},
+        {"expect": "miss", "env": {"DEPLOY": "red"}},
         {"expect": "error", "env": {"CHECK_FAIL": "no token"}},
     ])
-    # Silent "not yet"; with CHECK_FAIL set, the message on stderr and exit 1.
-    NOT_YET = [sys.executable, "-c", "import os, sys; sys.exit(os.environ.get('CHECK_FAIL') or 1)"]
+    # Holds once DEPLOY is green; with CHECK_FAIL set, the message on stderr and exit 1.
+    NOT_YET = [sys.executable, "-c", (
+        "import os, sys; os.environ.get('CHECK_FAIL') and sys.exit(os.environ['CHECK_FAIL']); "
+        "sys.exit(os.environ.get('DEPLOY') != 'green')"
+    )]
 
     def write(self, argv: list[str], expect: int = 0) -> dict:
         return self.run_cli(
@@ -5830,6 +5844,14 @@ class DescribedCheckTests(Case):
         seen = self.wait_of(wait)
         self.assertEqual((seen["state"], seen["outcome"], seen["fired_at"]), ("waiting", None, None))
         self.assertEqual(self.claim(), [])
+
+    def test_a_check_that_can_never_hold_is_refused(self) -> None:
+        self.describe()
+        self.deliver()
+        never = [sys.executable, "-c", "import os, sys; sys.exit(os.environ.get('CHECK_FAIL') or 1)"]
+        refused = self.write(never, expect=2)
+        self.assertIn("case 1: expected hit, got miss", refused["error"])
+        self.assertEqual(self.wait_of(self.state()["sessions"][SID]["waits"][0]["id"])["state"], "pending")
 
     def test_a_turn_that_wrote_no_command_puts_it_on_me(self) -> None:
         wait = self.describe()

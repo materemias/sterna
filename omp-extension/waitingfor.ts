@@ -2111,7 +2111,6 @@ export default function (pi) {
 							.optional()
 							.describe("fake programs first on PATH, by name: gog, curl, gh"),
 						env: z.record(z.string(), z.string()).optional(),
-						argv: z.array(z.string()).optional().describe("a variant of argv for a hit or miss, only when nothing it calls can be stubbed; the error case runs the real argv"),
 						baseline: z.string().optional().describe("changed: the output a hit differs from and a miss equals"),
 					}),
 				)

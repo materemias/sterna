@@ -2460,7 +2460,7 @@ SCRIPT_RUNNERS = frozenset({
     "uv", "uvx", "npx", "pwsh", "powershell", "cmd",
 })
 CHECK_OUTCOMES = ("hit", "miss", "error")
-CHECK_CASE_KEYS = {"name", "expect", "stubs", "env", "argv", "baseline"}
+CHECK_CASE_KEYS = {"name", "expect", "stubs", "env", "baseline"}
 
 
 def _is_script(argv: list[str], cwd: str) -> bool:
@@ -2486,9 +2486,9 @@ def _is_script(argv: list[str], cwd: str) -> bool:
 
 def _parse_check_tests(text: str | None, predicate: str) -> list[dict]:
     """--tests: a JSON array of cases, each {expect: hit|miss|error, stubs?,
-    env?, argv?, baseline?, name?}. A stub is a fake program on PATH:
-    {name: {stdout, stderr, exit}}. `changed` judges hit and miss against a
-    case's baseline."""
+    env?, baseline?, name?}, all run on the check's own argv. A stub is a fake
+    program on PATH: {name: {stdout, stderr, exit}}. `changed` judges hit and
+    miss against a case's baseline."""
     if text is None:
         return []
     try:
@@ -2512,8 +2512,6 @@ def _parse_check_tests(text: str | None, predicate: str) -> list[dict]:
         env = case.get("env", {})
         if not isinstance(env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
             raise BadInput("a test case's env maps names to strings")
-        if "argv" in case:
-            _check_argv(case["argv"])
         if not isinstance(case.get("name", ""), str):
             raise BadInput("a test case's name is a string")
         baseline = case.get("baseline")
@@ -2552,7 +2550,7 @@ def _run_case(condition: dict, case: dict) -> tuple[str, str]:
             _write_stub(Path(folder), name, spec)
         env = {**os.environ, **case.get("env", {})}
         env["PATH"] = folder + os.pathsep + env.get("PATH", "")
-        result = _run_command({**condition, "argv": case.get("argv", condition["argv"])}, env)
+        result = _run_command(condition, env)
     if result["error"]:
         return "error", result["error"]
     if condition["predicate"] == "changed":
@@ -2583,15 +2581,18 @@ def _prove_check(
         got = "error" if error else "hit" if holds else "miss"
         if got != want:
             raise BadInput(f"the predicate gives {got} on expect_{want} {text[:200]!r}: fix the predicate")
+    if tests:
+        # A stub in place of the program the check runs would test the stub.
+        runner = os.path.basename(condition["argv"][0]).lower().removesuffix(".exe")
+        if any(name.lower() == runner for case in tests for name in case.get("stubs", {})):
+            raise BadInput(f"a test stub can't replace {runner}, the program the check runs")
     if by == "agent" and _is_script(condition["argv"], condition["cwd"]):
-        # A variant's failure says nothing of how the real script fails.
-        covered = {case["expect"] for case in tests if case["expect"] != "error" or "argv" not in case}
-        missing = [outcome for outcome in CHECK_OUTCOMES if outcome not in covered]
+        missing = [outcome for outcome in CHECK_OUTCOMES if outcome not in {case["expect"] for case in tests}]
         if missing:
             raise BadInput(
-                f"this check runs a script: tests needs a {', '.join(missing)} case, with stubs for the "
-                "programs it calls; the error case runs the real argv (a stub or env that fails it: "
-                "exit nonzero and a message on stderr)",
+                f"this check runs a script: tests needs a {', '.join(missing)} case, each run on its argv "
+                "with stubs or env for what it calls (the error case: a stub that exits nonzero with a "
+                "message on stderr)",
             )
     failed = []
     for index, case in enumerate(tests, 1):

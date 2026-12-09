@@ -513,11 +513,12 @@ class WaitingRuntimeTests(unittest.TestCase):
             "import os, sys; from pathlib import Path; "
             "os.environ.get('CHECK_FAIL') and sys.exit(os.environ['CHECK_FAIL']); "
             "Path('checked').write_text(str(Path.cwd())); "
-            "raise SystemExit(Path('status').read_text().strip() != 'ready')"
+            "status = os.environ.get('STATUS') or Path('status').read_text().strip(); "
+            "raise SystemExit(status != 'ready')"
         )]
         proven = [
-            {"expect": "hit", "argv": [sys.executable, "-c", "pass"]},
-            {"expect": "miss", "argv": [sys.executable, "-c", "raise SystemExit(1)"]},
+            {"expect": "hit", "env": {"STATUS": "ready"}},
+            {"expect": "miss", "env": {"STATUS": "pending"}},
             {"expect": "error", "env": {"CHECK_FAIL": "no token"}},
         ]
         self.cli("write-check", "--session", SID, "--argv", json.dumps(argv), "--tests", json.dumps(proven))
