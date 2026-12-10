@@ -7092,7 +7092,8 @@ OMP_HOST_STUB = Path(__file__).resolve().parent / "omp_host_stub.mjs"
 @contextlib.contextmanager
 def extension_folder():
     """A temporary folder for a driver run. The CLI calls the extension started last
-    may outlive the driver; Windows can't delete a folder they still use, so wait."""
+    may outlive the driver, still writing in it: Windows can't delete a folder they
+    use, and elsewhere a file they write mid-delete leaves its folder not empty. So wait."""
     folder = tempfile.mkdtemp()
     try:
         yield folder
@@ -7101,7 +7102,7 @@ def extension_folder():
             try:
                 shutil.rmtree(folder)
                 break
-            except PermissionError:
+            except OSError:
                 if attempt == 99:
                     raise
                 time.sleep(0.1)

@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import shutil
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -68,7 +69,14 @@ def forecast_server(body: bytes, interval: float = 0):
         def log_message(self, *args):
             pass
 
-    server = HTTPServer(("127.0.0.1", 0), Handler)
+    class LocalServer(HTTPServer):
+        # HTTPServer names itself by socket.getfqdn(), a reverse DNS lookup that takes
+        # about 30 s on a macOS runner; the tests address it by IP only.
+        def server_bind(self):
+            socketserver.TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address[:2]
+
+    server = LocalServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(
         target=server.serve_forever, kwargs={"poll_interval": 0.01}
     )
@@ -2205,8 +2213,9 @@ class ForecastTests(IsolatedUsageTestCase):
                 self.assertEqual(result, dict(cached, stale=True))
 
     def test_successful_response_is_cached(self) -> None:
+        # Generous: the request runs in a fresh worker process, which a busy Windows runner starts slowly.
         with forecast_server(self.BODY) as (url, _):
-            result = fetch._fetch_forecast(url, 2)
+            result = fetch._fetch_forecast(url, 30)
         cached = fetch._fetch_forecast(url, 0.1)
         self.assertTrue(result["ok"])
         self.assertFalse(result["stale"])
@@ -2216,24 +2225,25 @@ class ForecastTests(IsolatedUsageTestCase):
         cached = {"ok": True, "stale": False, "expectedAt": "2026-09-16T02:00:00+00:00"}
         fetch._forecast_cache_write(cached)
         # The deadline includes starting the worker process, which takes a busy
-        # CI runner (Windows or macOS) over half a second: the request must still go out.
-        timeout = 1.5
+        # CI runner (Windows or macOS) over a second: the request must still go out,
+        # and the drip (half a second a byte) outlasts the deadline many times over.
+        timeout = 5
         with (
             mock.patch.object(fetch, "FORECAST_CACHE_TTL", -1),
-            forecast_server(self.BODY, interval=0.05) as (url, requested),
+            forecast_server(self.BODY, interval=0.5) as (url, requested),
             ThreadPoolExecutor(max_workers=1) as pool,
         ):
             started = time.monotonic()
-            result = pool.submit(fetch._fetch_forecast, url, timeout).result(timeout=3)
+            result = pool.submit(fetch._fetch_forecast, url, timeout).result(timeout=timeout + 5)
             elapsed = time.monotonic() - started
-        self.assertLess(elapsed, timeout + 0.75)
+        self.assertLess(elapsed, timeout + 2)
         self.assertTrue(requested.is_set())
         self.assertEqual(result, dict(cached, stale=True))
 
     def test_oversized_valid_forecast_is_rejected(self) -> None:
         body = self.BODY + b" " * (fetch.FORECAST_MAX_BODY_BYTES + 1)
         with forecast_server(body) as (url, _):
-            result = fetch._fetch_forecast(url, 2)
+            result = fetch._fetch_forecast(url, 30)
         self.assertFalse(Path(fetch._state_file(fetch.FORECAST_CACHE_NAME)).exists())
         self.assertFalse(result["ok"])
         self.assertEqual(result["error"]["code"], "forecast_unavailable")
