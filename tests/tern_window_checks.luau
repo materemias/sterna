@@ -134,5 +134,50 @@ do (function()
 		assert(#acks == 1 and fake.has(acks[1].argv, "failed"), "acks: " .. #acks)
 	end)
 
+	check("card_stop_all: a card drawn before a plugin reload arms once its read draws it", function()
+		fresh()
+		table.clear(cardLive) -- the reload: this window drew nothing yet
+		local card = { session_id = "s1", pane = 5, waits = { { id = "w1" } }, stoppable = 1, has_record = true }
+		fake.kv.summary = { waiting = { panes = { ["5"] = { session = "s1" } } } }
+		local about = CARD_ABOUT .. "5 for session s1. Seen…"
+		local cx = fakeCx("w1", "local", { { pane = 5, tab = 1 }, { pane = 9, tab = 1 } })
+		local docks: { any } = {}
+		cx.canvas = {
+			list = function()
+				return { { pane = 9, owner = "sterna", about = about } }
+			end,
+			set = function(_, _pane: number, change: any)
+				table.insert(docks, change.dock)
+			end,
+		}
+		local closed = false
+		cx.layout.close = function()
+			closed = true
+		end
+		local function press()
+			fake.handlers.canvas_action({ pane = 9, owner = "sterna", act = "card_stop_all", about = about }, cx)
+		end
+		local function stops(): number
+			local n = 0
+			for _, r in fake.runsOf("sterna_waiting.py") do
+				n += if fake.has(r.argv, "stop") then 1 else 0
+			end
+			return n
+		end
+		refreshCards(cx) -- the first poll takes the card over
+		press()
+		press() -- before the card shows "Press again": no stop yet
+		assert(stops() == 0 and not closed, "stopped under the unarmed label")
+		local runs = fake.runsOf("sterna_waiting.py")
+		assert(#runs == 1 and fake.has(runs[1].argv, "--cached"), "card reads: " .. #runs)
+		runs[1].cx = cx
+		local err = fake.answer(runs[1], { stdout = fake.json({ ok = true, card = card }) })
+		assert(err == nil, err)
+		local label = fake.text(docks[#docks])
+		assert(string.find(label, "Press again to stop 1 wait", 1, true), "dock: " .. label)
+		press()
+		assert(stops() == 1 and closed, "the armed press did not stop the waits")
+	end)
+
 	fake.runChecks()
 end)() end

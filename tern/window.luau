@@ -734,10 +734,11 @@ local ui = tern.ui
 local seenAsked: { [number]: boolean } = {}
 -- An open card's refresh state by canvas pane: what it last read and when, and
 -- the branch, which only the full read (`card` without `--cached`) brings.
--- `shown`, the card last drawn, redraws it when Stop waits… disarms; `armedAt`
--- is when Stop waits… was pressed once (os.clock()): a second press within
--- CARD_STOP_ARM_S stops them.
-type CardLive = { sig: string, cachedAt: number, fullAt: number, busy: boolean, branch: any, shown: any?, armedAt: number? }
+-- `shown`, the card last drawn, redraws it when Stop waits… disarms; `armAsked`
+-- is when Stop waits… was pressed once, and `armedAt` when the card first showed
+-- "Press again" after it (both os.clock()): a second press within CARD_STOP_ARM_S
+-- of that stops them, so no press stops waits under the unarmed label.
+type CardLive = { sig: string, cachedAt: number, fullAt: number, busy: boolean, branch: any, shown: any?, armAsked: number?, armedAt: number? }
 local CARD_STOP_ARM_S = 4
 local cardLive: { [number]: CardLive } = {}
 
@@ -1143,11 +1144,21 @@ local function cardArmed(canvas: number): boolean
 	return live ~= nil and live.armedAt ~= nil and os.clock() - live.armedAt < CARD_STOP_ARM_S
 end
 
--- Draws `card` into the open card `canvas` of `pane`.
+-- Draws `card` into the open card `canvas` of `pane`; arms Stop waits… when a
+-- press asked for it lately, and draws it unarmed again once that lapses.
 local function showCard(cx: WindowCx, canvas: number, pane: number, card: any, reading: boolean)
 	local live = cardLive[canvas]
 	if live then
 		live.shown = card
+		if live.armAsked and os.clock() - live.armAsked < CARD_STOP_ARM_S then
+			live.armedAt = os.clock()
+			tern.timer(CARD_STOP_ARM_S * 1000 + 100, function(cx2)
+				if cx2 and cardLive[canvas] == live and cardOf(cx2, pane) == canvas then
+					showCard(cx2, canvas, pane, live.shown, false)
+				end
+			end)
+		end
+		live.armAsked = nil
 	end
 	cx.canvas:set(canvas, {
 		title = cardTitle(cx, pane, card),
@@ -1404,22 +1415,17 @@ tern.on("canvas_action", function(ev: CanvasAction, cx: WindowCx): boolean?
 	if entry and ev.act == "card_stop_all" then
 		local canvas = ev.pane
 		if not cardArmed(canvas) then
-			-- A pane record's card is the view's; a session card taken over after a
-			-- reload has nothing drawn to relabel until its next read: the press waits for it.
-			local live = cardLive[canvas] or { sig = "", cachedAt = os.time(), fullAt = os.time(), busy = false }
+			-- A card taken over after a reload has nothing drawn here: it is read
+			-- first, and arms when its read draws it.
+			local live = cardLive[canvas] or { sig = "", cachedAt = 0, fullAt = os.time(), busy = false }
 			cardLive[canvas] = live
-			local function card(): any
-				return live.shown or (if cardSession(ev.about) then nil else waitingRecord(pane, true))
-			end
-			if card() then
-				live.armedAt = os.clock()
-				showCard(cx, canvas, pane, card(), false)
-				tern.timer(CARD_STOP_ARM_S * 1000 + 100, function(cx2)
-					local shown = card()
-					if cx2 and cardLive[canvas] == live and shown and cardOf(cx2, pane) == canvas then
-						showCard(cx2, canvas, pane, shown, false)
-					end
-				end)
+			live.armAsked = os.clock()
+			local shown = live.shown or (if cardSession(ev.about) then nil else waitingRecord(pane, true))
+			if shown then
+				showCard(cx, canvas, pane, shown, false)
+			else
+				live.cachedAt = 0
+				refreshCards(cx)
 			end
 			return true
 		end
