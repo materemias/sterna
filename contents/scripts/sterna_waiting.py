@@ -2650,7 +2650,7 @@ def _runs_script(program: str, cwd: str) -> bool:
     if not os.path.dirname(program):
         # An installed tool's entry point is a `#!` file too.
         real = Path(path)
-        if (not real.is_relative_to(Path.home()) or "node_modules" in real.parts
+        if (not real.is_relative_to(Path.home().resolve()) or "node_modules" in real.parts
                 or (real.parent.parent / "pyvenv.cfg").exists()):
             return False
     try:

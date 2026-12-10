@@ -15,6 +15,7 @@
 - Any command check that exits nonzero with an error on stderr counts as failed, not as not yet.
 - An agent's command check is refused unless it holds on a real case known to hold.
 - An agent's regex, JSON or script check is refused until its samples and test cases pass.
+- An agent's own `#!` script on PATH needs test cases even when the home folder is a symlink.
 - The session card's Stop waits… answers the first press after a plugin reload or update.
 
 ## 2.0.0 (2026-12-04)
