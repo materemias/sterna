@@ -30,7 +30,8 @@ class Scratch(unittest.TestCase):
     def setUp(self) -> None:
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
-        self.root = Path(scratch.name)
+        # Resolved: on Windows the temp folder can be an 8.3 short name, which the checks resolve.
+        self.root = Path(scratch.name).resolve()
         (self.root / "gitconfig").write_text("[user]\n\tname = t\n\temail = t@example.invalid\n")
         self.answer = self.root / "latest.json"
         self.answer.write_text(json.dumps(RELEASE))
