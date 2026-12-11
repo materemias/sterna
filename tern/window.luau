@@ -738,7 +738,12 @@ local seenAsked: { [number]: boolean } = {}
 -- is when Stop waits… was pressed once, and `armedAt` when the card first showed
 -- "Press again" after it (both os.clock()): a second press within CARD_STOP_ARM_S
 -- of that stops them, so no press stops waits under the unarmed label.
-type CardLive = { sig: string, cachedAt: number, fullAt: number, busy: boolean, branch: any, shown: any?, armAsked: number?, armedAt: number? }
+-- `extras` while cardExtras runs; `recapFailed`/`labelsFailed` once its call failed.
+type CardLive = {
+	sig: string, cachedAt: number, fullAt: number, busy: boolean, branch: any, shown: any?, armAsked: number?, armedAt: number?,
+	extras: boolean?, recapFailed: boolean?, labelsFailed: boolean?,
+}
+local CARD_RECAP_PROMPTS = 3
 local CARD_STOP_ARM_S = 4
 local cardLive: { [number]: CardLive } = {}
 
@@ -790,12 +795,10 @@ local function cardSig(session: string?, owner: number): string
 	return ""
 end
 
+-- A section of the card: a strong head at the left, its rows indented under it on a
+-- guide line, so heads never read as items and stay next to what they head.
 local function cardSection(head: string, rows: { Node }): Node
-	local kids: { Node } = { ui.text({ ui.span(head, "muted") }) }
-	for _, row in rows do
-		table.insert(kids, row)
-	end
-	return ui.lines(kids)
+	return ui.section({ ui.span(head, "strong") }, rows)
 end
 
 local function clipped(text: string, n: number): string
@@ -981,28 +984,42 @@ local function waitRow(w: any, now: number, stoppable: boolean): Node
 	return ui.text(spans)
 end
 
--- The recap with its time, else the last exchange, which is left for the full card. A recap
--- written before the session's later turns is shown dimmed, as an earlier one.
+-- The recap with its time; an out-of-date one is dimmed, as an earlier one.
+-- Without any recap, the last exchange instead, its empty turns (tool runs)
+-- left out; it is left for the full card. `recap_refreshing`: a fresh recap
+-- is being written; `recap_error`: writing one failed.
 local function cardRecap(cx: WindowCx, pane: number, r: any, reading: boolean): Node?
-	if type(r.recap) == "string" and r.recap ~= "" then
+	local kids: { Node } = {}
+	local stale = r.recap_stale == true
+	local hasRecap = type(r.recap) == "string" and r.recap ~= ""
+	if hasRecap then
 		local at = epoch(r.recap_at)
-		local head = (if r.recap_stale == true then "Earlier recap" else "Recap") .. (if at then " · " .. clockTime(at, os.time()) else "")
-		return cardSection(head, { ui.text({ ui.span(clipped(r.recap, 300), if r.recap_stale == true then "muted" else nil) }) })
+		local head = (if stale then "Earlier recap" else "Recap") .. (if at then " · " .. clockTime(at, os.time()) else "")
+		table.insert(kids, cardSection(head, { ui.text({ ui.span(clipped(r.recap, 300), if stale then "muted" else nil) }) }))
 	end
-	if reading then
-		return nil
+	if r.recap_refreshing == true then
+		table.insert(kids, ui.text({ ui.span("Writing a fresh recap…", "dim") }))
+	elseif type(r.recap_error) == "string" and r.recap_error ~= "" then
+		table.insert(kids, ui.text({ ui.span("No fresh recap: " .. clipped(r.recap_error, 120), "muted") }))
 	end
-	local ok, messages = pcall(function()
-		return cx.agents:transcript(pane, { last = 2 })
-	end)
-	local lines: { Node } = {}
-	for _, m in (if ok then messages else {}) do
-		table.insert(lines, ui.text((if m.role == "user" then "You: " else "Agent: ") .. clipped(m.text, 200)))
+	if not hasRecap and not reading then
+		local ok, messages = pcall(function()
+			return cx.agents:transcript(pane, { last = 2 })
+		end)
+		local lines: { Node } = {}
+		for _, m in (if ok then messages else {}) do
+			if type(m.text) == "string" and string.find(m.text, "%S") then
+				table.insert(lines, ui.text((if m.role == "user" then "You: " else "Agent: ") .. clipped(m.text, 200)))
+			end
+		end
+		if #lines == 0 and type(r.last_prompt) == "string" and r.last_prompt ~= "" then
+			table.insert(lines, ui.text("You: " .. clipped(r.last_prompt, 200)))
+		end
+		if #lines > 0 then
+			table.insert(kids, cardSection("Last exchange", lines))
+		end
 	end
-	if #lines == 0 and type(r.last_prompt) == "string" and r.last_prompt ~= "" then
-		table.insert(lines, ui.text("You: " .. clipped(r.last_prompt, 200)))
-	end
-	return if #lines > 0 then cardSection("Last exchange", lines) else nil
+	return if #kids > 0 then ui.lines(kids) else nil
 end
 
 -- `r` is a card, or while `reading` one comes, what the view knows.
@@ -1013,13 +1030,14 @@ local function cardView(cx: WindowCx, pane: number, r: any, reading: boolean): N
 	if health then
 		table.insert(kids, ui.text({ ui.span(health.text, health.tone) }))
 	end
-	-- Whether closing it is safe (the card's `close`); nothing reopens it while nothing checks the waits.
+	-- Whether closing it is safe (the card's `close`), as a badge at the top; nothing
+	-- reopens it while nothing checks the waits.
 	local close = r.close
 	if type(close) == "table" and type(close.verdict) == "string" and close.verdict ~= "" then
 		local unchecked = health and health.unchecked == true
 		local verdict = if unchecked then "park" else close.verdict
 		local text = if unchecked then "park only: nothing checks waits" else tostring(val(close.text) or "")
-		table.insert(kids, ui.text({ ui.span(text, if verdict == "safe" then "success" elseif verdict == "park" then "warning" else "muted") }))
+		table.insert(kids, ui.row({ ui.badge(text, if verdict == "safe" then "success" elseif verdict == "park" then "warning" else "muted") }))
 	end
 	-- What is on the user, with what came: the fired text or reason, and for a
 	-- review the agent's last report. Shown, it replaces the outcome banner.
@@ -1047,27 +1065,38 @@ local function cardView(cx: WindowCx, pane: number, r: any, reading: boolean): N
 	local function list(field: string): { any }
 		return if type(r[field]) == "table" then r[field] else {}
 	end
+	-- The head: your sentence, the agent's suggestion, then the facts in one muted line.
 	if type(r.note) == "string" and r.note ~= "" then
 		table.insert(kids, ui.text({ ui.span(r.note, "strong") }))
 	end
 	if type(r.suggested_note) == "string" and r.suggested_note ~= "" then
 		table.insert(kids, ui.text({ ui.span("Suggested: ", "muted"), r.suggested_note }))
 	end
+	local facts = cardFacts(r, now)
 	local aside = epoch(r.set_aside_at)
 	if aside then
-		table.insert(kids, ui.text({ ui.span("Set aside " .. age(now - aside) .. " ago", "muted") }))
+		facts = facts .. (if facts ~= "" then " · " else "") .. "set aside " .. age(now - aside) .. " ago"
 	end
-	local facts = cardFacts(r, now)
 	if facts ~= "" then
 		table.insert(kids, ui.text({ ui.span(facts, "muted") }))
 	end
-	local prs: { Node } = {}
-	local mentioned: { Node } = {}
-	for _, pr in list("prs") do
-		table.insert(if pr.source == "mentioned" then mentioned else prs, prRow(pr))
+	-- What the session is about, then Jev's labels of an idle session's last reply, only
+	-- when they judged the reply shown; the Agents list in the host half tones them the same.
+	local recap = cardRecap(cx, pane, r, reading)
+	if recap then
+		table.insert(kids, recap)
 	end
-	section("Pull requests", prs)
-	section("Mentioned", mentioned)
+	if (r.agent_state == "idle" or r.live == false) and r.labels_current == true and type(r.labels) == "table" and #r.labels > 0 then
+		local tones = { ["your call"] = "warning", ["on you"] = "warning", ["to commit"] = "info", ["to push"] = "info", finished = "success" }
+		local badges: { Node } = {}
+		for _, label in r.labels do
+			table.insert(badges, ui.badge(tostring(label), tones[label] or "muted"))
+		end
+		table.insert(kids, ui.node("row", { wrap = true, gap = "sm", role = "sterna.labels" }, badges))
+	end
+	if type(r.next_step) == "string" and r.next_step ~= "" then
+		section("Next step", { ui.text(r.next_step) })
+	end
 	local waits: { Node } = {}
 	local entry = waitingEntry(pane) -- the dock's test: the × acts on the pane's entry
 	local stoppable = entry ~= nil and entry.session == r.session_id and r.has_record ~= false
@@ -1086,13 +1115,21 @@ local function cardView(cx: WindowCx, pane: number, r: any, reading: boolean): N
 		}))
 	end
 	section("Since set aside", since)
-	if type(r.next_step) == "string" and r.next_step ~= "" then
-		section("Next step", { ui.text(r.next_step) })
+	local prs: { Node } = {}
+	local mentioned: { Node } = {}
+	for _, pr in list("prs") do
+		table.insert(if pr.source == "mentioned" then mentioned else prs, prRow(pr))
 	end
-	local recap = cardRecap(cx, pane, r, reading)
-	if recap then
-		table.insert(kids, recap)
+	section("Pull requests", prs)
+	section("Mentioned", mentioned)
+	local links: { Node } = {}
+	for _, link in list("links") do
+		if type(link.url) == "string" then
+			local label = if type(link.label) == "string" and link.label ~= "" then link.label else link.url
+			table.insert(links, ui.text({ ui.link(clipped(label, 80), link.url) }))
+		end
 	end
+	section("Links", links)
 	if reading then
 		table.insert(kids, ui.text({ ui.span("Reading the session…", "dim") }))
 	end
@@ -1113,7 +1150,9 @@ end
 -- one on the user that snoozing moves. They act on the pane's entry, so it has to be the
 -- card's session: a link can name one the agents scan has not mapped to the
 -- pane yet. `armed`: Stop waits… was pressed once; the next press stops them.
-local function cardDock(pane: number, r: any, armed: boolean): Node
+-- Close session or Park session does what the card's `close` verdict allows, to
+-- the pane in this window: park only while nothing checks the waits.
+local function cardDock(cx: WindowCx, pane: number, r: any, armed: boolean): Node
 	local function act(text: string, name: string, variant: string?): Node
 		return ui.button(text, { key = name, size = "sm", variant = variant, actions = { click = name } })
 	end
@@ -1133,6 +1172,17 @@ local function cardDock(pane: number, r: any, armed: boolean): Node
 		if n > 0 then
 			local what = n .. (if n == 1 then " wait" else " waits")
 			table.insert(kids, act(if armed then "Press again to stop " .. what else "Stop " .. what .. "…", "card_stop_all", "quiet"))
+		end
+		local close = r.close
+		local info = paneInfo(cx, pane)
+		if type(close) == "table" and info and not info.parked then
+			local health = waitingHealth()
+			local verdict = if health and health.unchecked == true then "park" else close.verdict
+			if verdict == "safe" or verdict == "manual" then
+				table.insert(kids, act("Close session", "card_close_session"))
+			elseif verdict == "park" then
+				table.insert(kids, act("Park session", "card_park_session"))
+			end
 		end
 	end
 	table.insert(kids, act("Close", "card_close", "quiet"))
@@ -1163,8 +1213,76 @@ local function showCard(cx: WindowCx, canvas: number, pane: number, card: any, r
 	cx.canvas:set(canvas, {
 		title = cardTitle(cx, pane, card),
 		view = cardView(cx, pane, card, reading),
-		dock = cardDock(pane, card, cardArmed(canvas)),
+		dock = cardDock(cx, pane, card, cardArmed(canvas)),
 	})
+end
+
+-- On demand, while a card shows an omp session: a fresh recap when omp's is missing
+-- or out of date, on opening, and later once the agent is idle with
+-- CARD_RECAP_PROMPTS of your prompts since the one shown; and Jev's labels once the
+-- agent is idle and its last reply has none. One reread draws both. A call that
+-- failed isn't made again while this card stays open.
+local function cardExtras(cx: WindowCx, canvas: number, pane: number, session: string, card: any, opening: boolean)
+	local live = cardLive[canvas]
+	if not live or live.extras or card.provider ~= "omp" then
+		return
+	end
+	local idle = card.agent_state == "idle" or card.live == false
+	local recapOld = type(card.recap) ~= "string" or card.recap == "" or card.recap_stale == true
+	local recap = recapOld and not live.recapFailed
+		and (opening or (idle and (tonumber(card.prompts_since_recap) or 0) >= CARD_RECAP_PROMPTS))
+	local labels = idle and card.labels_enabled == true and card.labels_current ~= true and not live.labelsFailed
+	if not (recap or labels) then
+		return
+	end
+	live.extras = true
+	card.recap_refreshing = recap or nil
+	showCard(cx, canvas, pane, card, false)
+	local pending, recapErr = 0, nil
+	local function done(cx2: WindowCx?)
+		pending -= 1
+		if pending > 0 then
+			return
+		end
+		if not cx2 or cardOf(cx2, pane) ~= canvas then
+			live.extras = false
+			return
+		end
+		waitingRead({ "card", "--session", session, "--cached" }, function(again, _err, cx3)
+			live.extras = false
+			if not cx3 or cardOf(cx3, pane) ~= canvas then
+				return
+			end
+			local shown = if again then again.card else card
+			shown.recap_refreshing = nil
+			shown.recap_error = recapErr
+			if val(shown.branch) == nil then
+				shown.branch = live.branch
+			end
+			showCard(cx3 :: WindowCx, canvas, pane, shown, false)
+		end)
+	end
+	if recap then
+		pending += 1
+		waitingRead({ "recap", "--session", session }, function(_data, err, cx2)
+			if err then
+				tern.log.warn("sterna: recap refresh failed", err)
+				recapErr, live.recapFailed = err, true
+			end
+			done(cx2)
+		end)
+	end
+	if labels then
+		pending += 1
+		waitingRead({ "labels", "--session", session }, function(data, err, cx2)
+			local failed = err or (data and type(data.errors) == "table" and data.errors[session])
+			if failed then
+				tern.log.warn("sterna: labels failed", tostring(failed))
+				live.labelsFailed = true
+			end
+			done(cx2)
+		end)
+	end
 end
 
 -- Floats the card over `pane`, one per pane, and marks the record seen. An omp
@@ -1198,11 +1316,12 @@ local function openCard(cx: WindowCx, pane: number, known: string?, focus: boole
 	local canvas, err = cx.canvas:open({
 		title = cardTitle(cx, pane, shown),
 		view = cardView(cx, pane, shown, session ~= nil),
-		dock = cardDock(pane, shown, false),
+		dock = cardDock(cx, pane, shown, false),
 		about = CARD_ABOUT .. pane .. (if session then " for session " .. session else "")
 			.. ". Seen, when shown, closes what's on you, Retry, when shown, checks a failed wait again,"
 			.. " Snooze 1d, when shown, pushes what is on you by a day, Stop waits… ends every open wait"
-			.. " on a second press, × beside a wait ends that one, Close only closes this card.",
+			.. " on a second press, × beside a wait ends that one, Close session or Park session, when shown,"
+			.. " closes or parks the session's pane, Close only closes this card.",
 		how = "beside",
 		target = pane,
 		focus = focus == true,
@@ -1270,6 +1389,7 @@ local function openCard(cx: WindowCx, pane: number, known: string?, focus: boole
 				live.branch = val(data.card.branch)
 			end
 			show(cx3, data.card, false)
+			cardExtras(cx3, canvas, pane, session, data.card, true)
 			return
 		end
 		waitingFailed("session card", readErr, cx3)
@@ -1339,6 +1459,7 @@ local function refreshCards(cx: WindowCx)
 					data.card.branch = live.branch
 				end
 				showCard(cx2 :: WindowCx, canvas, owner, data.card, false)
+				cardExtras(cx2 :: WindowCx, canvas, owner, session, data.card, false)
 			else
 				tern.log.warn("sterna: session card refresh failed", err)
 			end
@@ -1436,6 +1557,29 @@ tern.on("canvas_action", function(ev: CanvasAction, cx: WindowCx): boolean?
 		waitingSend("retry", targetArgs("retry", pane, entry.session, { "--wait", entry.retry }))
 	elseif entry and ev.act == "card_snooze" and entry.wait then
 		waitingSend("snooze", targetArgs("snooze", pane, entry.session, { "--wait", entry.wait, "--for", "1d" }))
+	elseif entry and ev.act == "card_close_session" then
+		-- The card may be a minute old: close only what is closable now, the agent idle,
+		-- the waits checked and the view's verdict still safe; else the card stays.
+		local record = waitingRecord(pane)
+		local close = if record and record.session_id == entry.session then record.close else nil
+		local health = waitingHealth()
+		local info = paneInfo(cx, pane)
+		local verdict = if type(close) == "table" then close.verdict else nil
+		if not (verdict == "safe" or verdict == "manual") or (health and health.unchecked == true) or not info or info.busy == true then
+			cx:toast("info", "Sterna: not closable now", if type(close) == "table" and type(close.text) == "string" then close.text else nil)
+			local live = cardLive[ev.pane]
+			if live then
+				live.cachedAt = 0
+			end
+			refreshCards(cx)
+			return true
+		end
+		cx.layout:close(pane)
+	elseif entry and ev.act == "card_park_session" then
+		local ok, err = cx.layout:park(pane)
+		if not ok then
+			waitingFailed("park session", err, cx)
+		end
 	end
 	cx.layout:close(ev.pane)
 	return true

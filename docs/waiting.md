@@ -333,10 +333,12 @@ shows `Waits not checked since …`.
 
 - **The session card** floats over the pane. It opens by itself the first time
   you focus a session whose wait fired, and on demand with `Ctrl+Alt+I` or a
-  click on the row above the composer. It shows your sentence, what the
-  session waits for, what happened since you left it with times, the next
-  step, the agent's latest recap and the session's pull requests with their
-  state. Its buttons do Seen, Stop, Snooze and Retry.
+  click on the row above the composer, on any omp session, set aside or not.
+  It shows your sentence, what the session waits for, what happened since you
+  left it with times, the next step, a recap of the session (written fresh
+  when omp's is out of date), the links shared in it and its pull requests
+  with their state. Its buttons do Seen, Stop, Snooze and Retry, and Close
+  session or Park session when its close verdict allows it.
 - **The Waiting tab** (`Ctrl+Alt+W`) lists every set-aside session by group.
   Each row says whether the session is `running`, `parked`, `closed` or
   `elsewhere`, and typing filters by title, sentence, project, wait or state.

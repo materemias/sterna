@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Features
+
+- The session card lists the links shared in the session.
+- Opening a session card writes a fresh recap when omp's is missing or out of date.
+- An open session card writes a new recap after three more prompts, once the agent is idle.
+- With `TYPESAFE_API_KEY` set, idle sessions show labels such as `your call` and `to commit`.
+- The session card closes or parks a set-aside session as its close verdict allows.
+
 ## 2.0.1 (2026-12-10)
 
 ### Features

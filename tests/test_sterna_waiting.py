@@ -3656,6 +3656,189 @@ class CardTests(SessionPrCase):
         self.assertEqual((self.state_dir / "pr_cache.json").read_text(), before)
         self.assertEqual(sorted(pr["number"] for pr in self.card()["prs"]), [1, 2])
 
+    def test_links_the_session_shared_newest_first(self) -> None:
+        self.write(
+            user("see https://example.com/a, and https://example.com/b."),
+            said(f"Done: [the docs](https://docs.example.com/x) and {pr_url(1)}"),
+            result("c1", "https://noise.example.com/from-a-tool"),
+            said("{{Short|Long, see https://example.com/c}}"),
+            user("again https://example.com/a"),
+        )
+        self.assertEqual(self.card()["links"], [
+            {"url": "https://example.com/a", "label": ""},
+            {"url": "https://example.com/c", "label": ""},
+            {"url": "https://docs.example.com/x", "label": "the docs"},
+            {"url": "https://example.com/b", "label": ""},
+        ])
+        self.assertEqual(self.cached()["links"], self.card()["links"])
+
+    def test_links_keep_the_newest_eight(self) -> None:
+        self.write(*(user(f"https://example.com/{i}") for i in range(12)))
+        self.assertEqual(
+            [link["url"] for link in self.card()["links"]],
+            [f"https://example.com/{i}" for i in range(11, 3, -1)],
+        )
+
+    def test_a_cache_row_from_before_links_is_read_again(self) -> None:
+        self.write(user("https://example.com/old"))
+        size = self.transcript_path().stat().st_size
+        (self.state_dir).mkdir(parents=True, exist_ok=True)
+        (self.state_dir / "pr_cache.json").write_text(json.dumps({
+            "version": waiting.PR_CACHE_VERSION, "statuses": {},
+            "sessions": {SID: {"path": str(self.transcript_path()), "offset": size, "calls": [], "prs": []}},
+        }))
+        self.assertEqual([link["url"] for link in self.card()["links"]], ["https://example.com/old"])
+
+
+class RecapTests(SessionPrCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.calls: list[dict] = []
+        self.reply = subprocess.CompletedProcess([], 0, stdout="Fresh  recap.\nNext: ship it.\n", stderr="")
+        which = mock.patch.object(shutil, "which", return_value="/bin/omp")
+        which.start()
+        self.addCleanup(which.stop)
+
+    def run_omp(self, argv, **options):
+        self.calls.append({"argv": argv, **options})
+        return self.reply
+
+    def recap(self, expect: int = 0) -> dict:
+        with mock.patch.object(subprocess, "run", side_effect=self.run_omp):
+            return self.run_cli("recap", "--session", SID, expect=expect)
+
+    def test_writes_a_recap_from_the_latest_messages_once(self) -> None:
+        self.write(user("make the card better"), said("Added links."), result("c1", "tool noise"))
+        answer = self.recap()
+        self.assertEqual(answer["recap"], "Fresh recap. Next: ship it.")
+        self.assertEqual(len(self.calls), 1)
+        argv, prompt = self.calls[0]["argv"], self.calls[0]["input"]
+        self.assertEqual(argv[0], "/bin/omp")
+        self.assertIn("--no-session", argv)
+        self.assertIn("You: make the card better\nAgent: Added links.", prompt)
+        self.assertNotIn("tool noise", prompt)
+        self.recap()
+        self.assertEqual(len(self.calls), 1)
+        self.write(user("more"))
+        self.recap()
+        self.assertEqual(len(self.calls), 2)
+
+    def test_the_card_shows_it_until_the_session_moves_on(self) -> None:
+        self.write(user("hi"), said("hello"))
+        self.recap()
+        card = self.cached()
+        self.assertEqual(
+            (card["recap"], card["recap_at"], card["recap_stale"]),
+            ("Fresh recap. Next: ship it.", self.clock.isoformat(), False),
+        )
+        self.write(said("later"))
+        self.assertTrue(self.cached()["recap_stale"])
+
+    def test_a_failed_call_says_why_and_saves_nothing(self) -> None:
+        self.write(user("hi"))
+        self.reply = subprocess.CompletedProcess([], 1, stdout="", stderr="Working...\nno credentials\n")
+        self.assertEqual(self.recap(expect=2)["error"], "omp failed: no credentials")
+        self.assertIsNone(self.cached()["recap"])
+
+    def test_needs_a_transcript_with_messages(self) -> None:
+        self.recap(expect=2)
+        self.write({"type": "session", "cwd": "/w"})
+        self.assertEqual(self.recap(expect=2)["error"], "nothing to recap yet")
+        self.assertEqual(self.calls, [])
+
+    def cached(self) -> dict:
+        return self.run_cli("card", "--session", SID, "--cached")["card"]
+
+    def test_counts_your_prompts_since_the_recap(self) -> None:
+        self.write(stamped(user("one"), self.clock - timedelta(hours=1)), stamped(said("ok"), self.clock - timedelta(hours=1)))
+        self.assertEqual(self.cached()["prompts_since_recap"], 1)  # no recap: every prompt
+        self.recap()
+        self.advance(minutes=5)
+        self.write(*(stamped(user(f"p{i}"), self.clock) for i in range(3)))
+        card = self.cached()
+        self.assertEqual((card["prompts_since_recap"], card["recap_stale"]), (3, True))
+
+
+class LabelTests(SessionPrCase):
+    YES = {"your_call": 0.0, "your_action": 0.0, "uncommitted": 0.0, "unpushed": 0.0, "finished": 0.0, "unverified": 0.0}
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.states: list[dict] = []
+        self.yes = dict(self.YES)
+        self.dirty: bool | None = True
+        for patch in (
+            mock.patch.dict(os.environ, {"TYPESAFE_API_KEY": "k"}),
+            mock.patch.object(waiting, "_jev", side_effect=self.jev),
+            mock.patch.object(waiting, "_dirty", side_effect=lambda cwd: self.dirty),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def jev(self, state: dict, key: str) -> dict:
+        self.states.append(state)
+        return self.yes
+
+    def labels(self, *sids: str) -> dict:
+        argv = [part for sid in (sids or (SID,)) for part in ("--session", sid)]
+        return self.run_cli("labels", *argv)
+
+    def judged(self, **yes: float) -> list[str]:
+        self.yes = {**self.YES, **yes}
+        self.write(user("go"), said("reply"))
+        return self.labels()["labels"][SID]
+
+    def test_a_decision_or_a_step_on_you_hides_finished(self) -> None:
+        self.assertEqual(self.judged(your_call=0.99, finished=0.9), ["your call"])
+        self.assertEqual(self.judged(your_action=0.97, finished=0.95), ["on you"])
+        self.assertEqual(self.judged(finished=0.97, unverified=0.98), ["unverified", "finished"])
+
+    def test_to_commit_needs_git_to_agree(self) -> None:
+        self.assertEqual(self.judged(uncommitted=0.99, finished=0.9), ["to commit"])
+        self.dirty = False
+        self.assertEqual(self.judged(uncommitted=0.99, finished=0.9), ["finished"])
+        self.dirty = None  # not a git folder: the reply decides
+        self.assertEqual(self.judged(uncommitted=0.99), ["to commit"])
+
+    def test_judges_the_last_exchange_once_per_transcript(self) -> None:
+        self.write(user("first"), said("old"), user("do it"), said("Done. Should I push?"))
+        self.labels()
+        self.assertEqual(self.states, [{"user_request": "do it", "agent_reply": "Done. Should I push?"}])
+        self.labels()
+        self.assertEqual(len(self.states), 1)
+        card = self.cached()
+        self.assertEqual((card["labels"], card["labels_current"], card["labels_enabled"]), ([], True, True))
+        self.write(user("more"))
+        self.assertFalse(self.cached()["labels_current"])
+        self.labels()
+        self.assertEqual(len(self.states), 2)
+
+    def test_without_a_key_nothing_is_asked(self) -> None:
+        self.write(user("go"), said("reply"))
+        with mock.patch.dict(os.environ, {"TYPESAFE_API_KEY": ""}):
+            self.assertEqual(self.labels(), {"ok": True, "enabled": False, "labels": {}, "errors": {}})
+            self.assertFalse(self.cached()["labels_enabled"])
+        self.assertEqual(self.states, [])
+
+    def test_a_failed_call_is_reported_and_not_saved(self) -> None:
+        self.write(user("go"), said("reply"))
+        with mock.patch.object(waiting, "_jev", side_effect=waiting.BadInput("Jev failed: 429")):
+            answer = self.labels(SID, OTHER)
+        self.assertEqual(answer["errors"], {SID: "Jev failed: 429", OTHER: "no omp transcript"})
+        self.assertEqual(answer["labels"], {})
+
+    def test_a_failed_judgment_never_passes_off_older_labels(self) -> None:
+        self.assertEqual(self.judged(finished=0.97), ["finished"])
+        self.write(user("next"), said("Should I ship it?"))
+        with mock.patch.object(waiting, "_jev", side_effect=waiting.BadInput("Jev failed: 429")):
+            answer = self.labels()
+        self.assertEqual((answer["labels"], list(answer["errors"])), ({}, [SID]))
+        card = self.cached()
+        self.assertEqual((card["labels"], card["labels_current"]), (["finished"], False))
+
+    def cached(self) -> dict:
+        return self.run_cli("card", "--session", SID, "--cached")["card"]
+
 
 def stamped(record: dict, moment: datetime) -> dict:
     """A transcript record with omp's UTC timestamp."""
@@ -7042,7 +7225,7 @@ class PruneTests(Case):
     def test_pr_cache_rows_unused_for_a_week_go(self) -> None:
         old = (self.clock - timedelta(days=8)).isoformat()
         recent = (self.clock - timedelta(days=6)).isoformat()
-        entry = {"path": "/t", "offset": 0, "calls": [], "prs": []}
+        entry = {"path": "/t", "offset": 0, "calls": [], "prs": [], "links": []}
         (self.state_dir / "pr_cache.json").write_text(json.dumps({
             "version": waiting.PR_CACHE_VERSION,
             "sessions": {"gone": {**entry, "used_at": old}, "kept": {**entry, "used_at": recent}, "unstamped": entry},
@@ -7060,7 +7243,7 @@ class PruneTests(Case):
         self.assertEqual(list(waiting.PrCache().sessions), [])
 
     def test_the_pr_cache_counts_from_tick_now(self) -> None:
-        entry = {"path": "/t", "offset": 0, "calls": [], "prs": [], "used_at": (self.clock - timedelta(days=1)).isoformat()}
+        entry = {"path": "/t", "offset": 0, "calls": [], "prs": [], "links": [], "used_at": (self.clock - timedelta(days=1)).isoformat()}
         (self.state_dir / "pr_cache.json").write_text(json.dumps({
             "version": waiting.PR_CACHE_VERSION, "sessions": {"old": entry}, "statuses": {},
         }))

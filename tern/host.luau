@@ -428,6 +428,15 @@ local store = {
 	-- A fetch to start once the running one completes: its `automatic` argument, a
 	-- forced one winning; nil when none is queued.
 	fetchQueued = nil :: boolean?,
+	-- Jev's labels of idle omp sessions by session id, and the `stateChangedAt` each was
+	-- asked for; `askLabels` (set beside agentRows) asks while an Agents list is open.
+	labels = {} :: { [string]: { string } },
+	labelsAsked = {} :: { [string]: string },
+	labelsBusy = false,
+	labelsOff = false,
+	askLabels = nil :: (() -> ())?,
+	-- The session card in the window half tones them the same.
+	labelTones = { ["your call"] = "warning", ["on you"] = "warning", ["to commit"] = "info", ["to push"] = "info", finished = "success" } :: { [string]: string },
 	-- The enabled providers in detected order; nil while nothing is detected yet.
 	providers = function(self): { string }?
 		if not self.detected then
@@ -2328,6 +2337,9 @@ local function tick()
 		if ticks % 4 == 0 then
 			prune()
 			publishOpen()
+			if store.askLabels then
+				store.askLabels()
+			end
 			if readAgents() then
 				noteAgents()
 				publishSummary()
@@ -2997,6 +3009,60 @@ local function agentRows(q: string): { { folder: string, rows: { any } } }
 	return out
 end
 
+-- On demand: while an Agents list is open, Jev's labels for the idle omp sessions it
+-- lists, once per turn each (`stateChangedAt`), up to LABELS_BATCH per call. Off for
+-- this daemon once the CLI says there is no TYPESAFE_API_KEY.
+store.askLabels = function()
+	if store.labelsBusy or store.labelsOff then
+		return
+	end
+	local LABELS_BATCH = 12
+	local due: { string } = {}
+	local asked: { [string]: string } = {}
+	for _, b in blocks do
+		if b.tab ~= "agents" then
+			continue
+		end
+		for _, g in agentRows(string.lower(b.filter)) do
+			for _, r in g.rows do
+				local id, turn = str(r.sessionId), tostring(val(r.stateChangedAt))
+				if r.provider == "omp" and r.state == "idle" and id ~= "" and store.labelsAsked[id] ~= turn and not asked[id] and #due < LABELS_BATCH then
+					table.insert(due, id)
+					asked[id] = turn
+				end
+			end
+		end
+	end
+	if #due == 0 then
+		return
+	end
+	local args = { "labels" }
+	for _, id in due do
+		table.insert(args, "--session")
+		table.insert(args, id)
+	end
+	store.labelsBusy = true
+	python("sterna_waiting.py", args, 60000, function(res)
+		store.labelsBusy = false
+		local ok, data = pcall(tern.json.decode, res.stdout)
+		if res.status ~= 0 or not ok or type(data) ~= "table" then
+			tern.log.warn("sterna: labels failed", firstLine(res.stderr))
+			return
+		end
+		if data.enabled == false then
+			store.labelsOff = true
+			return
+		end
+		local labels = if type(data.labels) == "table" then data.labels else {}
+		for id, turn in asked do
+			-- A session Jev failed on shows none, and is asked again on its next turn, not every tick.
+			store.labelsAsked[id] = turn
+			store.labels[id] = if type(labels[id]) == "table" then labels[id] else nil
+		end
+		renderAll()
+	end)
+end
+
 -- Ended sessions that are not live again, matching `q`: restart rows by desktop, then exits newest first,
 -- then the sessions History doesn't keep that `searchAll` found for `q`.
 local function historyRows(q: string): ({ any }, { any }, { any })
@@ -3302,10 +3368,17 @@ local function peekNode(b: Block, r: any, history: boolean, found: boolean?): No
 	return withp(ui.col(kids), { key = "peek-" .. key, role = "sterna.peek", gap = "sm" })
 end
 
+-- Jev's labels go after the title, toned as `store.labelTones` says.
 local function agentItem(b: Block, r: any, focused: boolean, now: number, q: string): Node
 	local label: { Span | string } = { stateGlyph(r, focused, now), " " }
 	for _, s in highlighted(fieldText(r, labelField(r)), q) do
 		table.insert(label, s)
+	end
+	-- Only the labels of this turn: a newer one waits for its own.
+	local id = str(r.sessionId)
+	local current = r.state == "idle" and store.labelsAsked[id] == tostring(val(r.stateChangedAt))
+	for _, l in (if current then store.labels[id] else nil) or {} do
+		table.insert(label, ui.span("  " .. l, store.labelTones[l] or "muted"))
 	end
 	local idleFor = now - (tonumber(val(r.stateChangedAt)) or now)
 	return ui.node("item", {

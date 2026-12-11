@@ -415,19 +415,36 @@ its meaning:
 Each shows in "Since set aside" as `Seen: …` or `Stopped: …`. On a session set
 aside for later, closing the last wait also unpins it.
 
-**The session card** floats over the pane. It opens by itself the first time
-you focus a session whose wait fired, and on demand with `Ctrl+Alt+I`, a click
-on the row above the composer or on the status segment, or `Shift+Enter` in
-the dashboard. It shows your sentence, the folder, branch and model, the
-session's pull requests with their state, its waits, what happened since you
-set it aside (each line with its time), the next step, and omp's latest recap
-of the session with the time omp wrote it. A recap
-written before the session's later turns is headed "Earlier recap" and
-dimmed. Focus the card to use its buttons and links. An open card keeps itself
+**The session card** floats over the pane, on any omp session, set aside or
+not. It opens by itself the first time you focus a session whose wait fired,
+and on demand with `Ctrl+Alt+I`, a click on the row above the composer or on
+the status segment, or `Shift+Enter` in the dashboard. It shows your sentence,
+the folder, branch and model, the session's pull requests with their state,
+the last eight links shared in the conversation, its waits, what happened
+since you set it aside (each line with its time), the next step, and the
+latest recap of the session with the time it was written. When omp's recap is
+missing or older than the session's later turns, opening the card writes a
+fresh one with omp's `smol` model (`omp -p --no-session`, no tools), and reuses
+it until the session moves on. While the card stays open, it writes another
+once the agent is idle and you have sent three prompts since the one shown. A
+recap written before the session's later turns is headed "Earlier recap" and
+dimmed. Without any recap, the card shows the last exchange instead.
+Focus the card to use its buttons and links. When the session's close verdict
+allows, a **Close session** button closes its pane, or **Park session** parks
+it when it may only be parked. An open card keeps itself
 current: it redraws as soon as the session's waits change, rereads times, agent
 state and the last exchange every minute, and its pull request states every
 10 minutes.
 Outside Tern, `Ctrl+Alt+I` shows the same details above the composer.
+
+**Labels** say what an idle omp session's last reply left for you: `your call`
+(it asks you to decide or approve), `on you` (a step you do yourself), `to
+commit` (it says changes aren't committed, and git agrees), `to push`,
+`unverified` (it says something wasn't checked) and `finished`. TypeSafe's Jev
+judges them from your last prompt and the agent's last reply, once per turn,
+and only while you look: under the recap on an open card, and on the Agents
+list's rows while the list is open. They need `TYPESAFE_API_KEY` in Tern's
+environment; without it nothing is sent.
 
 **On the pane** a row above the omp composer says what the session waits for
 (`⏳ PR#42 · review on head · 2d · "fix, merge, release"`, with the marks

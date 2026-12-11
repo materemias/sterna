@@ -180,4 +180,161 @@ do (function()
 	end)
 
 	fake.runChecks()
+	check("card_close_session: a closable session's card closes its pane; park only parks it", function()
+		fresh()
+		table.clear(cardLive)
+		fake.kv.summary = { waiting = { panes = { ["5"] = { session = "s1" } } } }
+		local about = CARD_ABOUT .. "5 for session s1. Seen…"
+		local panes = { { pane = 5, tab = 1, parked = false, busy = false }, { pane = 9, tab = 1 } }
+		local cx = fakeCx("w1", "local", panes)
+		cx.canvas = { list = function() return {} end, set = function() end }
+		local closed: { number } = {}
+		cx.layout.close = function(_, pane: number)
+			table.insert(closed, pane)
+		end
+		local function dock(verdict: string): string
+			local card = { session_id = "s1", waits = { { id = "w1" } }, has_record = true, close = { verdict = verdict, text = "x" } }
+			return fake.text(cardDock(cx, 5, card, false))
+		end
+		assert(string.find(dock("safe"), "Close session", 1, true), "safe: " .. dock("safe"))
+		assert(string.find(dock("park"), "Park session", 1, true), "park: " .. dock("park"))
+		assert(not string.find(dock("keep"), "session", 1, true), "keep: " .. dock("keep"))
+		local function view(verdict: string)
+			fake.kv.waitingView = { sessions = { { pane = 5, live = true, session_id = "s1", close = { verdict = verdict, text = "park only: the agent is working" } } }, panes = {} }
+		end
+		local function closeClick()
+			fake.handlers.canvas_action({ pane = 9, owner = "sterna", act = "card_close_session", about = about }, cx)
+		end
+		-- A button drawn while closable, pressed after the session turned park-only or busy: nothing closes.
+		view("park")
+		closeClick()
+		assert(#closed == 0, "closed a park-only session: " .. tern.json.encode(closed))
+		view("safe")
+		panes[1].busy = true
+		closeClick()
+		assert(#closed == 0, "closed a working session: " .. tern.json.encode(closed))
+		panes[1].busy = false
+		closeClick()
+		assert(#closed == 2 and closed[1] == 5 and closed[2] == 9, "closed: " .. tern.json.encode(closed))
+		fake.handlers.canvas_action({ pane = 9, owner = "sterna", act = "card_park_session", about = about }, cx)
+		assert(#cx.parkedPanes == 1 and cx.parkedPanes[1] == 5, "parked: " .. tern.json.encode(cx.parkedPanes))
+		fake.kv.waitingView = nil
+	end)
+
+	check("openCard: an out-of-date recap is written fresh once, with links and no last exchange under it", function()
+		fresh()
+		table.clear(cardLive)
+		local cx = fakeCx("w1", "local", { { pane = 5, tab = 1 } })
+		local views: { string } = {}
+		local open = false
+		cx.canvas = {
+			list = function()
+				return if open then { { pane = 9, owner = "sterna", about = CARD_ABOUT .. "5 for session s1. Seen…" } } else {}
+			end,
+			open = function(_, spec: any)
+				open = true
+				table.insert(views, fake.text(spec.view))
+				return 9
+			end,
+			set = function(_, _pane: number, change: any)
+				table.insert(views, fake.text(change.view))
+			end,
+		}
+		cx.layout.float = function()
+			return true
+		end
+		cx.layout.focus = function() end
+		cx.agents = {
+			transcript = function()
+				return { { role = "user", text = "ship it" }, { role = "assistant", text = "shipped" } }
+			end,
+		}
+		openCard(cx, 5, "s1", true)
+		local function reads(verb: string): { any }
+			local found = {}
+			for _, r in fake.runsOf("sterna_waiting.py") do
+				if fake.has(r.argv, verb) then
+					r.cx = cx
+					table.insert(found, r)
+				end
+			end
+			return found
+		end
+		local cards = reads("card")
+		assert(#cards == 2, "card reads: " .. #cards)
+		local stale = { session_id = "s1", provider = "omp", recap = "Old goal.", recap_stale = true,
+			links = { { url = "https://example.com/a", label = "the docs" } } }
+		local full = if fake.has(cards[1].argv, "--cached") then cards[2] else cards[1]
+		local err = fake.answer(full, { stdout = fake.json({ ok = true, card = stale }) })
+		assert(err == nil, err)
+		local shown = views[#views]
+		for _, want in { "Earlier recap", "Old goal.", "Writing a fresh recap…", "Links", "the docs" } do
+			assert(string.find(shown, want, 1, true), "missing " .. want .. " in: " .. shown)
+		end
+		assert(not string.find(shown, "Last exchange", 1, true), "a recap shows the last exchange: " .. shown)
+		local recaps = reads("recap")
+		assert(#recaps == 1, "recap runs: " .. #recaps)
+		err = fake.answer(recaps[1], { stdout = fake.json({ ok = true, recap = "New goal. Next: test." }) })
+		assert(err == nil, err)
+		local again = reads("card")
+		assert(#again == 3 and fake.has(again[3].argv, "--cached"), "card reads after the recap: " .. #again)
+		err = fake.answer(again[3], { stdout = fake.json({ ok = true, card = { session_id = "s1", provider = "omp", recap = "New goal. Next: test.", recap_stale = false } }) })
+		assert(err == nil, err)
+		shown = views[#views]
+		assert(string.find(shown, "New goal. Next: test.", 1, true), "fresh recap not shown: " .. shown)
+		assert(not string.find(shown, "Writing a fresh", 1, true), "still writing: " .. shown)
+		assert(not string.find(shown, "Last exchange", 1, true), "a fresh recap still shows the last exchange: " .. shown)
+		assert(#reads("recap") == 1, "wrote another recap")
+	end)
+
+	check("refreshCards: an idle session's open card gets a recap after 3 prompts and its labels, once", function()
+		fresh()
+		table.clear(cardLive)
+		local cx = fakeCx("w1", "local", { { pane = 5, tab = 1 } })
+		local views: { string } = {}
+		cx.canvas = {
+			list = function()
+				return { { pane = 9, owner = "sterna", about = CARD_ABOUT .. "5 for session s1. Seen…" } }
+			end,
+			set = function(_, _pane: number, change: any)
+				table.insert(views, fake.text(change.view))
+			end,
+		}
+		cx.agents = { transcript = function() return {} end }
+		cardLive[9] = { sig = "old", cachedAt = 0, fullAt = os.time(), busy = false }
+		local function runs(verb: string): { any }
+			local found = {}
+			for _, r in fake.runsOf("sterna_waiting.py") do
+				if r.argv[#r.argv - 2] == verb or (verb == "card" and fake.has(r.argv, "card")) then
+					r.cx = cx
+					table.insert(found, r)
+				end
+			end
+			return found
+		end
+		local card = { session_id = "s1", provider = "omp", agent_state = "idle", recap = "Old.", recap_stale = true,
+			prompts_since_recap = 2, labels_enabled = true, labels_current = false, labels = { "finished" } }
+		refreshCards(cx)
+		local reads = runs("card")
+		assert(#reads == 1, "card reads: " .. #reads)
+		assert(fake.answer(reads[1], { stdout = fake.json({ ok = true, card = card }) }) == nil)
+		assert(not string.find(views[#views], "finished", 1, true), "an older turn's label: " .. views[#views])
+		assert(#runs("recap") == 0, "a recap after 2 prompts")
+		local labels = runs("labels")
+		assert(#labels == 1, "labels runs: " .. #labels)
+		assert(fake.answer(labels[1], { stdout = fake.json({ ok = true, enabled = true, labels = { s1 = { "your call" } }, errors = {} }) }) == nil)
+		reads = runs("card")
+		assert(#reads == 2 and fake.has(reads[2].argv, "--cached"), "card reads after labels: " .. #reads)
+		local labelled = table.clone(card)
+		labelled.labels, labelled.labels_current, labelled.prompts_since_recap = { "your call" }, true, 3
+		assert(fake.answer(reads[2], { stdout = fake.json({ ok = true, card = labelled }) }) == nil)
+		assert(string.find(views[#views], "your call", 1, true), "no label in: " .. views[#views])
+		cardLive[9].cachedAt = 0
+		refreshCards(cx)
+		reads = runs("card")
+		assert(fake.answer(reads[3], { stdout = fake.json({ ok = true, card = labelled }) }) == nil)
+		assert(#runs("recap") == 1, "no recap after 3 prompts")
+		assert(#runs("labels") == 1, "asked for current labels again")
+	end)
+
 end)() end

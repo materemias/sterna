@@ -534,4 +534,52 @@ do (function()
 	end)
 
 	fake.runChecks()
+	check("askLabels: only while an Agents list is open, idle omp rows once per turn, drawn after the title", function()
+		fresh()
+		store.labels, store.labelsAsked, store.labelsBusy, store.labelsOff = {}, {}, false, false
+		local nowMs = os.time() * 1000
+		store.agents = { agents = {
+			{ provider = "omp", sessionId = "s1", state = "idle", host = "tern", cwd = "/w", stateChangedAt = nowMs, windowTitle = "One" },
+			{ provider = "omp", sessionId = "s2", state = "working", host = "tern", cwd = "/w", stateChangedAt = nowMs },
+			{ provider = "claude", sessionId = "s3", state = "idle", host = "tern", cwd = "/w", stateChangedAt = nowMs },
+		} }
+		local function labelRuns(): { any }
+			local out = {}
+			for _, r in fake.runsOf("sterna_waiting.py") do
+				if fake.has(r.argv, "labels") then
+					table.insert(out, r)
+				end
+			end
+			return out
+		end
+		table.clear(blocks)
+		store.askLabels()
+		assert(#labelRuns() == 0, "asked with no list open")
+		local b = fakeBlock()
+		b.tab, b.filter = "agents", ""
+		blocks[7] = b
+		store.askLabels()
+		local runs = labelRuns()
+		assert(#runs == 1 and fake.has(runs[1].argv, "s1") and not fake.has(runs[1].argv, "s2") and not fake.has(runs[1].argv, "s3"),
+			"asked for: " .. tern.json.encode(runs[1] and runs[1].argv))
+		local err = fake.answer(runs[1], { stdout = fake.json({ ok = true, enabled = true, labels = { s1 = { "your call" } }, errors = {} }) })
+		assert(err == nil, err)
+		store.askLabels()
+		assert(#labelRuns() == 1, "asked again for the same turn")
+		local row = fake.text(agentItem(b, store.agents.agents[1], false, nowMs, ""))
+		assert(string.find(row, "your call", 1, true), "row: " .. row)
+		store.agents.agents[1].stateChangedAt = nowMs + 1
+		row = fake.text(agentItem(b, store.agents.agents[1], false, nowMs, ""))
+		assert(not string.find(row, "your call", 1, true), "an older turn's label: " .. row)
+		store.askLabels()
+		assert(#labelRuns() == 2, "a new turn is not asked")
+		runs = labelRuns()
+		err = fake.answer(runs[2], { stdout = fake.json({ ok = true, enabled = true, labels = {}, errors = { s1 = "Jev failed: 429" } }) })
+		assert(err == nil, err)
+		row = fake.text(agentItem(b, store.agents.agents[1], false, nowMs, ""))
+		assert(not string.find(row, "your call", 1, true), "a failed turn shows the older label: " .. row)
+		blocks[7] = nil
+		store.agents = nil
+	end)
+
 end)() end

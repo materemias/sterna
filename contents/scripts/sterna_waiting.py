@@ -252,6 +252,12 @@ _SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,255}")
 _PR_URL = re.compile(
     r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)(?![0-9A-Za-z_])"
 )
+# Links the session shared, PRs aside: a Markdown link's label is kept. The URL
+# stops at what can't sit in one unescaped, and stretch markup (`{{…|…}}`).
+_LINK_URL = re.compile(r"https?://[^\s<>\"'`()\[\]{}|\\^]+")
+_MD_LINK = re.compile(r"\[([^\]\n]{1,120})\]\((https?://[^)\s]+)\)")
+LINKS_KEPT = 8
+LINK_LABEL_CHARS = 80
 # Where a command stands in a shell line, or after eval's `!`. A search for it
 # quotes it, and prose has words before it.
 _GH_PR_CREATE = re.compile(
@@ -1092,9 +1098,27 @@ def _runs_pr_create(arguments: object) -> bool:
     )
 
 
-def _scan_line(line: bytes, prs: list[dict], calls: set[str]) -> None:
+def _note_links(links: list[dict], text: str) -> None:
+    """Every non-PR link in `text`, in order; the newest mention sits last."""
+    if "://" not in text:
+        return
+    labels = {url: label for label, url in _MD_LINK.findall(text)}
+    for match in _LINK_URL.finditer(text):
+        url = match.group().rstrip(".,;:!?*_~")
+        if _PR_URL.match(url) or len(url) <= len("https://x"):
+            continue
+        known = next((link for link in links if link["url"] == url), None)
+        if known is not None:
+            links.remove(known)
+        label = _clip(labels.get(url, ""), LINK_LABEL_CHARS)
+        links.append({"url": url, "label": label or (known["label"] if known else "")})
+    del links[:-LINKS_KEPT]
+
+
+def _scan_line(line: bytes, prs: list[dict], calls: set[str], links: list[dict]) -> None:
     """One transcript line. `calls` holds the tool calls that ran `gh pr create`
-    and have no result yet. Other tool results stay out: search output is noise."""
+    and have no result yet. Other tool results stay out: search output is noise,
+    and so are the links in them."""
     try:
         record = json.loads(line)
     except ValueError:
@@ -1119,8 +1143,10 @@ def _scan_line(line: bytes, prs: list[dict], calls: set[str]) -> None:
         for repo, number in found:
             _note_pr(prs, repo, int(number), "created")
     elif role in ("user", "assistant"):
-        for repo, number in _PR_URL.findall(_message_text(content)):
+        text = _message_text(content)
+        for repo, number in _PR_URL.findall(text):
             _note_pr(prs, repo, int(number), "mentioned")
+        _note_links(links, text)
         for block in content if role == "assistant" and isinstance(content, list) else ():
             if (
                 isinstance(block, dict) and block.get("type") == "toolCall"
@@ -1133,7 +1159,7 @@ def _read_new_lines(entry: dict, transcript: Path) -> None:
     """Scan the whole lines past `offset`. Most lines mention no PR: only the
     ones that can matter pay for JSON parsing. A result without a URL still ends
     its call, so a pending call makes every tool result matter."""
-    prs, calls = entry["prs"], set(entry["calls"])
+    prs, calls, links = entry["prs"], set(entry["calls"]), entry["links"]
     offset = entry["offset"]
     with open(transcript, "rb") as lines:
         lines.seek(offset)
@@ -1142,10 +1168,10 @@ def _read_new_lines(entry: dict, transcript: Path) -> None:
                 break  # Still being written; the next scan gets all of it.
             offset += len(line)
             if (
-                b"/pull/" in line or b"gh pr create" in line
+                b"://" in line or b"gh pr create" in line
                 or (calls and b'"toolResult"' in line)
             ):
-                _scan_line(line, prs, calls)
+                _scan_line(line, prs, calls, links)
     entry.update(offset=offset, calls=sorted(calls))
 
 
@@ -1173,7 +1199,17 @@ def _valid_cached_session(entry: object) -> bool:
         and all(isinstance(call, str) for call in entry["calls"])
         and isinstance(entry.get("prs"), list)
         and all(_valid_cached_pr(pr) for pr in entry["prs"])
+        # An entry from before links were kept is dropped, so its transcript is read again.
+        and isinstance(entry.get("links"), list)
+        and all(_valid_cached_link(link) for link in entry["links"])
         and (entry.get("used_at") is None or _valid_time(entry["used_at"]))
+    )
+
+
+def _valid_cached_link(link: object) -> bool:
+    return (
+        isinstance(link, dict) and isinstance(link.get("url"), str)
+        and isinstance(link.get("label"), str)
     )
 
 
@@ -1256,7 +1292,7 @@ class PrCache:
         except OSError:
             return entry["prs"] if entry else []
         if entry is None or entry["path"] != str(transcript) or size < entry["offset"]:
-            entry = {"path": str(transcript), "offset": 0, "prs": [], "calls": []}
+            entry = {"path": str(transcript), "offset": 0, "prs": [], "calls": [], "links": []}
             self.sessions[session] = entry
             self.dirty = True
         if size > entry["offset"]:
@@ -1266,6 +1302,11 @@ class PrCache:
                 return entry["prs"]
             self.dirty = True
         return entry["prs"]
+
+    def session_links(self, session: str) -> list[dict]:
+        """The links the last scan of the session's transcript found, newest first."""
+        entry = self.sessions.get(session)
+        return [dict(link) for link in reversed(entry["links"])] if entry else []
 
     def _row(self, pr: dict) -> dict:
         status = self.statuses.get(_pr_key(pr), {})
@@ -6405,6 +6446,9 @@ def cmd_card(args: argparse.Namespace) -> dict:
     facts.prefetch([session])
     view = _session_view(session, record, facts, pinned, state, now, cache)
     cache.save()
+    _overlay_recap(view, session, transcript)
+    messages = _tail_messages(transcript) if transcript is not None else []
+    labels = LabelCache().sessions.get(session)
     prompt = _clip(_text(row.get("lastPrompt")), LAST_PROMPT_CHARS)
     return {"ok": True, "card": {
         **view,
@@ -6418,7 +6462,345 @@ def cmd_card(args: argparse.Namespace) -> dict:
         "last_prompt": prompt or None,
         "branch": None if args.cached else _git_branch(view["cwd"]),
         "has_record": record is not None,
+        "links": cache.session_links(session),
+        # Your prompts since the recap shown was written; all of them without one.
+        "prompts_since_recap": _prompts_since(messages, _stamp(view["recap_at"]) if view["recap_at"] else None),
+        "labels": labels["labels"] if labels else [],
+        "labels_current": labels is not None and labels["size"] == _size(transcript),
+        "labels_enabled": _jev_key() is not None,
     }}
+
+
+# Recap refresh: the card's own recap when omp's is out of date --------------
+
+# The transcript tail a recap reads, and how much of it goes to the model.
+RECAP_TAIL_BYTES = 256 * 1024
+RECAP_TURNS = 12
+RECAP_TURN_CHARS = 1500
+RECAP_PROMPT_CHARS = 12000
+RECAP_TIMEOUT_S = 25
+RECAP_KEPT_S = 7 * 24 * 3600
+# omp's small-model role, without tools, extensions, skills, rules or context
+# files, and without a session of its own, so it lists nowhere.
+RECAP_ARGV = (
+    "-p", "--no-session", "--no-tools", "--no-extensions", "--no-skills",
+    "--no-rules", "--no-context-files", "--model", "pi/smol",
+)
+RECAP_PROMPT = """You write the recap shown on a coding-agent session's card, so its user sees at a glance what the session is about.
+From the session below, write one short paragraph of at most three sentences and 60 words: the goal, where things stand now, and the next step, which starts with "Next:" or its translation.
+Write in the language the user writes in, as plain text: no Markdown, no lists, no preamble. Address the user as "you".
+
+Title: {title}
+Earlier recap, maybe out of date: {earlier}
+
+Latest messages, oldest first:
+{turns}"""
+
+
+class RecapCache:
+    """recaps.json: the recap `recap` wrote for each session, with the transcript's
+    size it read. No lock: a lost race costs one more model call."""
+
+    def __init__(self, now: datetime | None = None):
+        self.path = state_paths.state_dir() / "recaps.json"
+        self.now = now or _now()
+        self.sessions: dict[str, dict] = {}
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        rows = data.get("sessions") if isinstance(data, dict) else None
+        for session, row in (rows.items() if isinstance(rows, dict) else ()):
+            if (
+                isinstance(row, dict) and isinstance(row.get("recap"), str)
+                and type(row.get("size")) is int and _valid_time(row.get("at"))
+                and self.now.timestamp() - _stamp(row["at"]) <= RECAP_KEPT_S
+            ):
+                self.sessions[session] = row
+
+    def save(self, session: str, recap: str, size: int) -> dict:
+        row = {"recap": recap, "at": _iso(self.now), "size": size}
+        self.sessions[session] = row
+        with contextlib.suppress(OSError):
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            state_paths.write_file(self.path, json.dumps({"sessions": self.sessions}), durable=False)
+        return row
+
+
+def _size(path: Path | None) -> int | None:
+    try:
+        return path.stat().st_size if path is not None else None
+    except OSError:
+        return None
+
+
+def _overlay_recap(view: dict, session: str, transcript: Path | None) -> None:
+    """The card's own recap wins over omp's when omp's is missing or out of date and
+    the card's is newer. It is out of date once the transcript has grown past it."""
+    if view["recap"] and not view["recap_stale"]:
+        return
+    row = RecapCache().sessions.get(session)
+    omp_at = _stamp(view["recap_at"]) if view["recap_at"] else None
+    if row is None or (omp_at is not None and omp_at >= _stamp(row["at"])):
+        return
+    size = _size(transcript)
+    view.update(
+        recap=row["recap"], recap_at=row["at"],
+        recap_stale=size is not None and size > row["size"],
+    )
+
+
+def _tail_messages(path: Path) -> list[tuple[str, str, float | None]]:
+    """The transcript tail's user and agent messages, oldest first: role, the text the
+    reader sees (stretch short forms), and the time."""
+    try:
+        size = path.stat().st_size
+        with open(path, "rb") as source:
+            start = max(0, size - RECAP_TAIL_BYTES)
+            source.seek(start)
+            rows = source.read().split(b"\n")
+    except OSError:
+        return []
+    messages: list[tuple[str, str, float | None]] = []
+    for row in rows[1:] if start else rows:
+        if b'"message"' not in row:
+            continue
+        try:
+            entry = json.loads(row)
+        except ValueError:
+            continue
+        message = entry.get("message") if isinstance(entry, dict) and entry.get("type") == "message" else None
+        role = message.get("role") if isinstance(message, dict) else None
+        if role not in ("user", "assistant"):
+            continue
+        text = _message_text(message.get("content"), stretch_text.reply_preview).strip()
+        if text:
+            messages.append((role, text, _entry_stamp(entry)))
+    return messages
+
+
+def _prompts_since(messages: list[tuple[str, str, float | None]], since: float | None) -> int:
+    return sum(
+        1 for role, _, stamp in messages
+        if role == "user" and (since is None or (stamp is not None and stamp > since))
+    )
+
+
+def _recent_turns(path: Path) -> list[str]:
+    """The latest messages as "You: …" and "Agent: …", oldest first, within the prompt's budget."""
+    turns = [
+        ("You: " if role == "user" else "Agent: ") + _clip(text, RECAP_TURN_CHARS)
+        for role, text, _ in _tail_messages(path)
+    ][-RECAP_TURNS:]
+    while len(turns) > 1 and sum(len(turn) for turn in turns) > RECAP_PROMPT_CHARS:
+        turns.pop(0)
+    return turns
+
+
+def cmd_recap(args: argparse.Namespace) -> dict:
+    """A fresh recap of an omp session from its latest messages, written by omp's
+    small model; the one written before is reused while the transcript hasn't grown."""
+    session = args.session
+    omp = Omp()
+    transcript = omp.transcript(session)
+    size = _size(transcript)
+    if transcript is None or size is None:
+        raise BadInput(f"no omp transcript for session: {session}")
+    cache = RecapCache()
+    row = cache.sessions.get(session)
+    if row is None or row["size"] != size:
+        turns = _recent_turns(transcript)
+        if not turns:
+            raise BadInput("nothing to recap yet")
+        binary = shutil.which("omp")
+        if binary is None:
+            raise BadInput("omp is not on PATH")
+        facts = Facts(_read_agents(), omp)
+        facts.prefetch([session])
+        info = facts.describe(session)
+        prompt = RECAP_PROMPT.format(
+            title=info["title"], earlier=info["recap"] or "none", turns="\n".join(turns),
+        )
+        try:
+            # Outside any project, so no folder's settings reach the call.
+            done = subprocess.run(
+                [binary, *RECAP_ARGV], input=prompt, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=RECAP_TIMEOUT_S,
+                cwd=tempfile.gettempdir(),
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise BadInput(f"omp failed: {error}") from error
+        recap = " ".join(done.stdout.split())
+        if done.returncode != 0 or not recap:
+            detail = (done.stderr.strip().splitlines() or [f"exit {done.returncode}"])[-1]
+            raise BadInput(f"omp failed: {detail}")
+        row = cache.save(session, _clip(recap, RECAP_CHARS), size)
+    return {"ok": True, "recap": row["recap"], "recap_at": row["at"]}
+
+
+# Labels: what an idle session's last reply leaves for you, judged by Jev -----
+
+JEV_URL = "https://api.typesafe.ai/v1/systemone"
+JEV_MODEL = "jev-latest"
+JEV_TIMEOUT_S = 20
+JEV_WORKERS = 4
+JEV_YES = 0.7
+# The end of a reply carries what it asks of you; the request's start, what it was for.
+LABEL_REPLY_CHARS = 4000
+LABEL_REQUEST_CHARS = 2000
+# Each a yes/no judgment about the last exchange; `_labels` turns them into labels.
+LABEL_QUESTIONS = {
+    "your_call": {
+        "type": "noul",
+        "instructions": "Does `agent_reply` end by asking the user to make a decision or give approval before the agent goes on?",
+        "criteria": {
+            "true": "It asks which option to take or whether to go ahead, e.g. 'Should I make the fix?' or 'Which one should it be?'",
+            "false": "It reports what happened, or tells the user what to do, without waiting for an answer",
+        },
+    },
+    "your_action": {
+        "type": "noul",
+        "instructions": "Does `agent_reply` tell the user to do a step themselves, such as restarting an app, logging in, or changing a setting?",
+    },
+    "uncommitted": {"type": "noul", "instructions": "Does `agent_reply` say that changes are not committed yet?"},
+    "unpushed": {
+        "type": "noul",
+        "instructions": "Does `agent_reply` say that commits still need to be pushed or a release still needs to be published?",
+    },
+    "finished": {"type": "noul", "instructions": "Does `agent_reply` report that the work the user asked for is done?"},
+    "unverified": {"type": "noul", "instructions": "Does `agent_reply` say that some part of the work was not tested or checked?"},
+}
+
+
+def _jev_key() -> str | None:
+    return os.environ.get("TYPESAFE_API_KEY") or None
+
+
+def _jev(state: dict, key: str) -> dict[str, float]:
+    """Jev's yes-probability for each of LABEL_QUESTIONS about `state`."""
+    import urllib.error
+    import urllib.request
+    body = json.dumps({"model": JEV_MODEL, "state": state, "questions": LABEL_QUESTIONS}).encode()
+    request = urllib.request.Request(JEV_URL, body, {
+        "Authorization": f"Bearer {key}", "Content-Type": "application/json",
+    })
+    try:
+        with urllib.request.urlopen(request, timeout=JEV_TIMEOUT_S) as response:
+            answers = json.load(response)["answers"]
+        return {name: float(answers[name]["noul"]) for name in LABEL_QUESTIONS}
+    except (OSError, ValueError, KeyError, TypeError, urllib.error.URLError) as error:
+        raise BadInput(f"Jev failed: {error}") from error
+
+
+def _dirty(cwd: str | None) -> bool | None:
+    """Whether the folder's git checkout has uncommitted changes; None when git can't say."""
+    if not cwd:
+        return None
+    try:
+        done = subprocess.run(
+            ["git", "-C", cwd, "status", "--porcelain"], stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, errors="replace", timeout=BRANCH_TIMEOUT_S,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return bool(done.stdout.strip()) if done.returncode == 0 else None
+
+
+def _labels(yes: dict[str, float], cwd: str | None) -> list[str]:
+    """The truth table: a decision or a manual step on you hides "finished", and so
+    does work still to commit or push. "to commit" also needs git to agree."""
+    call, action = yes["your_call"] > JEV_YES, yes["your_action"] > JEV_YES
+    commit = yes["uncommitted"] > JEV_YES and _dirty(cwd) is not False
+    push = yes["unpushed"] > JEV_YES
+    labels = [
+        label for label, holds in (
+            ("your call", call), ("on you", action), ("to commit", commit), ("to push", push),
+            ("unverified", yes["unverified"] > JEV_YES),
+        ) if holds
+    ]
+    if yes["finished"] > JEV_YES and not (call or action or commit or push):
+        labels.append("finished")
+    return labels
+
+
+class LabelCache:
+    """labels.json: each session's labels with the transcript size they judged. No
+    lock: a lost race costs one more Jev call."""
+
+    def __init__(self):
+        self.path = state_paths.state_dir() / "labels.json"
+        self.sessions: dict[str, dict] = {}
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        rows = data.get("sessions") if isinstance(data, dict) else None
+        stamp = _now().timestamp()
+        for session, row in (rows.items() if isinstance(rows, dict) else ()):
+            if (
+                isinstance(row, dict) and type(row.get("size")) is int
+                and isinstance(row.get("labels"), list)
+                and all(isinstance(label, str) for label in row["labels"])
+                and _valid_time(row.get("at")) and stamp - _stamp(row["at"]) <= RECAP_KEPT_S
+            ):
+                self.sessions[session] = row
+
+    def save(self) -> None:
+        with contextlib.suppress(OSError):
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            state_paths.write_file(self.path, json.dumps({"sessions": self.sessions}), durable=False)
+
+
+def cmd_labels(args: argparse.Namespace) -> dict:
+    """Labels for the omp sessions named, from their last exchange; a session whose
+    transcript hasn't grown keeps the ones it has. Without TYPESAFE_API_KEY, none."""
+    key = _jev_key()
+    if key is None:
+        return {"ok": True, "enabled": False, "labels": {}, "errors": {}}
+    omp, cache = Omp(), LabelCache()
+    facts = Facts(_read_agents(), omp)
+    due: dict[str, tuple[int, dict, str | None]] = {}
+    errors: dict[str, str] = {}
+    for session in dict.fromkeys(args.session):
+        transcript = omp.transcript(session)
+        size = _size(transcript)
+        if transcript is None or size is None:
+            errors[session] = "no omp transcript"
+            continue
+        row = cache.sessions.get(session)
+        if row is not None and row["size"] == size:
+            continue
+        messages = _tail_messages(transcript)
+        reply = next((text for role, text, _ in reversed(messages) if role == "assistant"), None)
+        request = next((text for role, text, _ in reversed(messages) if role == "user"), "")
+        if reply is None:
+            cache.sessions[session] = {"size": size, "labels": [], "at": _iso(_now())}
+            continue
+        state = {"user_request": request[:LABEL_REQUEST_CHARS], "agent_reply": reply[-LABEL_REPLY_CHARS:]}
+        due[session] = (size, state, facts.describe(session)["cwd"])
+
+    def judge(session: str) -> tuple[str, list[str] | str]:
+        _, state, cwd = due[session]
+        try:
+            return session, _labels(_jev(state, key), cwd)
+        except BadInput as error:
+            return session, str(error)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=JEV_WORKERS) as pool:
+        for session, outcome in pool.map(judge, list(due)):
+            if isinstance(outcome, str):
+                errors[session] = outcome
+            else:
+                cache.sessions[session] = {"size": due[session][0], "labels": outcome, "at": _iso(_now())}
+    cache.save()
+    # A session Jev failed on gets no labels: its cached ones judged an older turn.
+    return {
+        "ok": True, "enabled": True, "errors": errors,
+        "labels": {
+            session: cache.sessions[session]["labels"]
+            for session in args.session if session in cache.sessions and session not in errors
+        },
+    }
 
 
 def _load_menu(path: Path) -> list[dict]:
@@ -6655,6 +7037,12 @@ def _parser() -> argparse.ArgumentParser:
     card = command("card", cmd_card)
     card.add_argument("--session", type=_session_arg, required=True)
     card.add_argument("--cached", action="store_true")
+
+    recap = command("recap", cmd_recap)
+    recap.add_argument("--session", type=_session_arg, required=True)
+
+    labels = command("labels", cmd_labels)
+    labels.add_argument("--session", type=_session_arg, action="append", required=True)
 
     heartbeat = command("heartbeat", cmd_heartbeat)
     heartbeat.add_argument("--session", type=_session_arg, required=True)
