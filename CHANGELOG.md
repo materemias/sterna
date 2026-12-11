@@ -8,7 +8,7 @@
 
 ### Features
 
-- The session card lists the links shared in the session.
+- The session card lists the links shared in the session, a GitHub issue's with its title and state.
 - Opening a session card writes a fresh recap when omp's is missing or out of date.
 - An open session card writes a new recap after three more prompts, once the agent is idle.
 - With `TYPESAFE_API_KEY` set, idle sessions show labels such as `your call` and `to commit`.

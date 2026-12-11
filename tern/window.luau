@@ -1144,7 +1144,19 @@ local function cardView(cx: WindowCx, pane: number, r: any, reading: boolean): N
 	for _, link in list("links") do
 		if type(link.url) == "string" then
 			local label = if type(link.label) == "string" and link.label ~= "" then link.label else link.url
-			table.insert(links, ui.text({ ui.link(clipped(label, 80), link.url) }))
+			local title = val(link.title)
+			if type(title) == "string" and title ~= "" then
+				-- A GitHub issue: its number (or your label) and title, then its state, as a PR's row.
+				local number = string.match(link.url, "/issues/(%d+)")
+				local head = if type(link.label) == "string" and link.label ~= "" then link.label elseif number then "#" .. number else ""
+				local row: { Node } = { ui.text({ ui.link(clipped(head .. " " .. title, 80), link.url) }) }
+				if PR_STATE_TONE[val(link.state)] then
+					table.insert(row, ui.badge(link.state, PR_STATE_TONE[link.state]))
+				end
+				table.insert(links, ui.node("row", { wrap = true, gap = "sm", role = "sterna.issue" }, row))
+			else
+				table.insert(links, ui.text({ ui.link(clipped(label, 80), link.url) }))
+			end
 		end
 	end
 	section("Links", links)

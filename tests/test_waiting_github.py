@@ -1529,6 +1529,16 @@ class PrStatusTest(unittest.TestCase):
             ["gh", "pr", "view", "7", "-R", REPO, "--json", "title,state,isDraft,reviewDecision,statusCheckRollup"],
         )
 
+    def test_an_issue_gives_its_title_and_state(self) -> None:
+        argv: list[str] = []
+
+        def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+            argv.extend(command)
+            return ok(json.dumps({"title": "T", "state": "CLOSED"}))
+
+        self.assertEqual(github.issue_status(REPO, 7, run=run), {"title": "T", "state": "closed"})
+        self.assertEqual(argv, ["gh", "issue", "view", "7", "-R", REPO, "--json", "title,state"])
+
     def test_state(self) -> None:
         cases = (
             ({"state": "OPEN", "isDraft": False}, "open"),

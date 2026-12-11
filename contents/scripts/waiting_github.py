@@ -1174,6 +1174,12 @@ def pr_status(repo: str, number: int, *, run: Run = subprocess.run) -> Json:
     }
 
 
+def issue_status(repo: str, number: int, *, run: Run = subprocess.run) -> Json:
+    """One issue's title and state (open or closed). Raises GhError."""
+    issue = _json(_gh(run, ["issue", "view", str(number), "-R", repo, "--json", "title,state"]), dict)
+    return {"title": issue.get("title"), "state": PR_STATES.get(issue.get("state") or "")}
+
+
 def poll(
     cond: Json, memo: Json, *, run: Run = subprocess.run, now: float | None = None, snapshot: bool = False
 ) -> Json:

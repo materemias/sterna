@@ -252,6 +252,10 @@ _SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,255}")
 _PR_URL = re.compile(
     r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)(?![0-9A-Za-z_])"
 )
+# A GitHub issue a link names; its title and state come with the PRs' statuses.
+_ISSUE_URL = re.compile(
+    r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/([1-9][0-9]*)(?![0-9A-Za-z_])"
+)
 # Links the session shared, PRs aside: a Markdown link's label is kept. The URL
 # stops at what can't sit in one unescaped, and stretch markup (`{{…|…}}`).
 _LINK_URL = re.compile(r"https?://[^\s<>\"'`()\[\]{}|\\^]+")
@@ -1010,6 +1014,11 @@ def _pr_key(pr: dict) -> str:
     return f"{pr['repo'].lower()}#{pr['number']}"
 
 
+def _status_key(item: dict) -> str:
+    """A PR's or a linked issue's row in the status cache: an issue may share its number with a PR."""
+    return ("issue:" if item.get("issue") else "") + _pr_key(item)
+
+
 def _message_text(content: object, render: Callable[[str], str] = str) -> str:
     """A transcript message's text: a plain string, or its text blocks, each
     passed through `render`."""
@@ -1304,9 +1313,28 @@ class PrCache:
         return entry["prs"]
 
     def session_links(self, session: str) -> list[dict]:
-        """The links the last scan of the session's transcript found, newest first."""
+        """The links the last scan of the session's transcript found, newest first;
+        a GitHub issue's carries the title and state GitHub last gave."""
         entry = self.sessions.get(session)
-        return [dict(link) for link in reversed(entry["links"])] if entry else []
+        links = []
+        for link in reversed(entry["links"]) if entry else ():
+            link = dict(link)
+            issue = _ISSUE_URL.match(link["url"])
+            status = self.statuses.get(_status_key({"repo": issue[1], "number": int(issue[2]), "issue": True})) if issue else None
+            if status and status.get("title"):
+                link.update(title=status["title"], state=status.get("state"))
+            links.append(link)
+        return links
+
+    def session_issues(self, session: str) -> list[dict]:
+        """The GitHub issues among the session's links, to ask about like PRs."""
+        entry = self.sessions.get(session)
+        issues: dict[str, dict] = {}
+        for link in entry["links"] if entry else ():
+            if match := _ISSUE_URL.match(link["url"]):
+                issue = {"repo": match[1], "number": int(match[2]), "source": "link", "issue": True}
+                issues.setdefault(_status_key(issue), issue)
+        return list(issues.values())
 
     def _row(self, pr: dict) -> dict:
         status = self.statuses.get(_pr_key(pr), {})
@@ -1359,17 +1387,17 @@ class PrCache:
         one run's bound, so a PR that keeps failing can't starve the others."""
         due: dict[str, tuple[float, dict]] = {}
         for pr in prs:
-            status = self.statuses.get(_pr_key(pr), {})
+            status = self.statuses.get(_status_key(pr), {})
             asked = _stamp(status.get("asked_at")) or 0.0
             limit = settled_s if status.get("state") in ("merged", "closed") else PR_STALE_S
             if pr["source"] in sources and now.timestamp() - asked >= limit:
-                due[_pr_key(pr)] = (asked, pr)
+                due[_status_key(pr)] = (asked, pr)
         ordered = sorted(due.values(), key=lambda item: item[0])
         return [pr for _, pr in ordered[:PR_REFRESH_MAX]]
 
     def remember(self, pr: dict, status: dict | None, now: datetime) -> None:
         """`status` is None when GitHub didn't answer: the old one stays."""
-        row = self.statuses.setdefault(_pr_key(pr), {})
+        row = self.statuses.setdefault(_status_key(pr), {})
         row["asked_at"] = _iso(now)
         if status is not None:
             row.update({field: status.get(field) for field in PR_STATUS_FIELDS})
@@ -1389,7 +1417,10 @@ def _refresh_prs(prs: list[dict], now: datetime) -> None:
 
     def ask(pr: dict) -> dict | None:
         try:
-            return _github().pr_status(pr["repo"], pr["number"], run=_pr_status_run)
+            github = _github()
+            if pr.get("issue"):
+                return github.issue_status(pr["repo"], pr["number"], run=_pr_status_run)
+            return github.pr_status(pr["repo"], pr["number"], run=_pr_status_run)
         except Exception:
             return None
 
@@ -6439,7 +6470,10 @@ def cmd_card(args: argparse.Namespace) -> dict:
         prs = cache.session_prs(session, transcript, record)
         cache.save()
         _refresh_prs(
-            cache.stale(prs, now, sources=("created", "wait", "mentioned"), settled_s=PR_STALE_S),
+            cache.stale(
+                [*prs, *cache.session_issues(session)], now,
+                sources=("created", "wait", "mentioned", "link"), settled_s=PR_STALE_S,
+            ),
             now,
         )
         cache = PrCache()

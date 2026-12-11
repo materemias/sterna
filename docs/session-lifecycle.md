@@ -420,7 +420,8 @@ not. It opens by itself the first time you focus a session whose wait fired,
 and on demand with `Ctrl+Alt+I`, a click on the row above the composer or on
 the status segment, or `Shift+Enter` in the dashboard. It shows your sentence,
 the folder, branch and model, the session's pull requests with their state,
-the last eight links shared in the conversation, its waits, what happened
+the last eight links shared in the conversation (a GitHub issue's with its
+title and state), its waits, what happened
 since you set it aside (each line with its time), the next step, and the
 latest recap of the session with the time it was written. When omp's recap is
 missing or older than the session's later turns, opening the card writes a

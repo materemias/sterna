@@ -3689,6 +3689,18 @@ class CardTests(SessionPrCase):
         }))
         self.assertEqual([link["url"] for link in self.card()["links"]], ["https://example.com/old"])
 
+    def test_a_github_issue_link_carries_its_title_and_state(self) -> None:
+        issue = "https://github.com/o/r/issues/7"
+        sys.modules["waiting_github"].issue_status = lambda repo, number, run=None: (
+            {"title": f"Issue {number} in {repo}", "state": "closed"}
+        )
+        self.write(user(f"watch [#7]({issue}#issuecomment-1) and {issue} and {pr_url(7)}"))
+        links = self.card()["links"]
+        self.assertEqual(links[0], {"url": issue, "label": "", "title": "Issue 7 in o/r", "state": "closed"})
+        self.assertEqual(links[1]["label"], "#7")
+        self.assertEqual(self.asked, [7])  # the PR of the same number is asked about apart
+        self.assertEqual(self.cached()["links"], links)
+
 
 class RecapTests(SessionPrCase):
     def setUp(self) -> None:
