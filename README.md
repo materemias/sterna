@@ -299,7 +299,7 @@ install it as [KDE Plasma widget › Install](docs/plasma.md#install) says.
 | --- | --- | --- |
 | `Super+A` | Open the popup on Agents | Plasma |
 | `Ctrl+Alt+A` | Open the dashboard on Agents, every live session; pressed again on the focused Agents tab, close it | Tern |
-| `Ctrl+Alt+U` | Open the dashboard on Usage, every account's limits; pressed again on the focused Usage tab, close it. With usage tracking off, a toast says so | Tern |
+| `Ctrl+Alt+P` | Open the dashboard on Usage, every account's limits; pressed again on the focused Usage tab, close it. With usage tracking off, a toast says so | Tern |
 | `Ctrl+Alt+W` | Open the dashboard on Waiting, the sessions set aside; pressed again on the focused Waiting tab, close it | Tern |
 | `Ctrl+Alt+H` | Open the dashboard on History, closed sessions to launch again; pressed again on the focused History tab, close it | Tern |
 | `Ctrl+Alt+B` | Set the focused session aside (in omp outside Tern too) | Tern, omp |
@@ -387,7 +387,7 @@ the first time a helper runs, and the old path stays as a link to the new one;
 A linked checkout relinks itself: after `git pull` (or the in-app update),
 Tern loads the plugin as `sterna`, which renames its link, moves your widget
 bar entries to the new ID and copies the old settings on first start. The
-dashboard pane you updated from closes; reopen it with `Ctrl+Alt+U`. Reinstall
+dashboard pane you updated from closes; reopen it with `Ctrl+Alt+P`. Reinstall
 the omp extension, which replaces its old
 `codexbar-waitingfor.ts` entry, and `/restart` long-running omp sessions:
 

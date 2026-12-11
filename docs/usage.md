@@ -2,7 +2,7 @@
 
 Every AI provider account you are logged in to, in one place: how much of each
 window is used, when it resets, and whether you are on pace to run out before
-it does. Tern shows it on its Usage tab (`Ctrl+Alt+U`) and in the widget bar,
+it does. Tern shows it on its Usage tab (`Ctrl+Alt+P`) and in the widget bar,
 the Plasma widget in its popup and as rings in the panel.
 
 ![Tern's Usage tab](tern/usage.png)

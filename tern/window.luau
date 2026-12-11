@@ -353,7 +353,7 @@ end })
 tern.command({ id = "waiting", title = "Sterna: Waiting", icon = "clock", keys = { "ctrl+alt+w" }, run = function(cx)
 	toggle(cx, "waiting")
 end })
-tern.command({ id = "usage", title = "Sterna: Usage", icon = "gauge", keys = { "ctrl+alt+u" }, run = function(cx)
+tern.command({ id = "usage", title = "Sterna: Usage", icon = "gauge", keys = { "ctrl+alt+p" }, run = function(cx)
 	-- With usage tracking off the dashboard has no Usage tab: say so rather than open another.
 	local s = tern.kv.get("summary")
 	if type(s) == "table" and s.usageOff == true then
@@ -746,6 +746,24 @@ type CardLive = {
 local CARD_RECAP_PROMPTS = 3
 local CARD_STOP_ARM_S = 4
 local cardLive: { [number]: CardLive } = {}
+-- Close when done: the owner panes armed in this window on a working session,
+-- pane id -> session. Per window, as `waitingTabs:` is, so windows never write
+-- over each other's. Kept in kv so a reload keeps them; copied by iterating,
+-- as the window half gets kv tables protected and table.clone refuses them.
+local function closeWhenDone(cx: WindowCx): { [string]: string }
+	local armed = tern.kv.get("closeWhenDone:" .. cx:window_key())
+	local copy = {}
+	if type(armed) == "table" then
+		for k, v in armed do
+			copy[k] = v
+		end
+	end
+	return copy
+end
+
+local function setCloseWhenDone(cx: WindowCx, armed: { [string]: string })
+	tern.kv.set("closeWhenDone:" .. cx:window_key(), if next(armed) ~= nil then armed else nil)
+end
 
 -- JSON null (`tern.json.null`, truthy) as nil, as in the host half.
 local function val(x: any): any
@@ -1087,7 +1105,7 @@ local function cardView(cx: WindowCx, pane: number, r: any, reading: boolean): N
 		table.insert(kids, recap)
 	end
 	if (r.agent_state == "idle" or r.live == false) and r.labels_current == true and type(r.labels) == "table" and #r.labels > 0 then
-		local tones = { ["your call"] = "warning", ["on you"] = "warning", ["to commit"] = "info", ["to push"] = "info", finished = "success" }
+		local tones = { ["your call"] = "warning", ["on you"] = "warning", ["to commit"] = "info", ["to push"] = "info" }
 		local badges: { Node } = {}
 		for _, label in r.labels do
 			table.insert(badges, ui.badge(tostring(label), tones[label] or "muted"))
@@ -1182,6 +1200,12 @@ local function cardDock(cx: WindowCx, pane: number, r: any, armed: boolean): Nod
 				table.insert(kids, act("Close session", "card_close_session"))
 			elseif verdict == "park" then
 				table.insert(kids, act("Park session", "card_park_session"))
+			end
+			-- Only the running turn keeps it open: it may close once that ends.
+			if closeWhenDone(cx)[tostring(pane)] == r.session_id then
+				table.insert(kids, act("Keep open", "card_close_cancel", "quiet"))
+			elseif verdict == "park" and close.reason == "busy" and onLocalHost(cx) then
+				table.insert(kids, act("Close when done", "card_close_done"))
 			end
 		end
 	end
@@ -1321,7 +1345,8 @@ local function openCard(cx: WindowCx, pane: number, known: string?, focus: boole
 			.. ". Seen, when shown, closes what's on you, Retry, when shown, checks a failed wait again,"
 			.. " Snooze 1d, when shown, pushes what is on you by a day, Stop waits… ends every open wait"
 			.. " on a second press, × beside a wait ends that one, Close session or Park session, when shown,"
-			.. " closes or parks the session's pane, Close only closes this card.",
+			.. " closes or parks the session's pane, Close when done, when shown, closes it once its turn ends,"
+			.. " Keep open undoes that, Close only closes this card.",
 		how = "beside",
 		target = pane,
 		focus = focus == true,
@@ -1575,7 +1600,19 @@ tern.on("canvas_action", function(ev: CanvasAction, cx: WindowCx): boolean?
 			return true
 		end
 		cx.layout:close(pane)
+	elseif entry and ev.act == "card_close_done" and onLocalHost(cx) then
+		local armed = closeWhenDone(cx)
+		armed[tostring(pane)] = entry.session
+		setCloseWhenDone(cx, armed)
+		cx:toast("info", "Sterna: closes the session once its turn ends")
+	elseif ev.act == "card_close_cancel" then
+		local armed = closeWhenDone(cx)
+		armed[tostring(pane)] = nil
+		setCloseWhenDone(cx, armed)
 	elseif entry and ev.act == "card_park_session" then
+		local armed = closeWhenDone(cx)
+		armed[tostring(pane)] = nil
+		setCloseWhenDone(cx, armed)
 		local ok, err = cx.layout:park(pane)
 		if not ok then
 			waitingFailed("park session", err, cx)
@@ -1584,6 +1621,65 @@ tern.on("canvas_action", function(ev: CanvasAction, cx: WindowCx): boolean?
 	cx.layout:close(ev.pane)
 	return true
 end)
+
+-- When each armed pane last had its session read after its turn (os.time()).
+local closeAsked: { [number]: number } = {}
+
+-- Closes the panes armed with Close when done once their turn is over and the
+-- session's close verdict, read fresh then, allows it: the published view may
+-- still hold the verdict from before the turn. A verdict that is park only for
+-- another reason disarms it with a toast; a parked or gone pane disarms it. While
+-- the waits go unchecked or a dashboard's layout restore is pending, it waits.
+local function closeDone(cx: WindowCx)
+	if opened or not onLocalHost(cx) then
+		return
+	end
+	local armed = closeWhenDone(cx)
+	local changed = false
+	for key, session in armed do
+		local pane = tonumber(key) :: number
+		local info = paneInfo(cx, pane)
+		if not info or info.parked then
+			armed[key], changed = nil, true
+		elseif not info.busy and os.time() - (closeAsked[pane] or 0) >= 10 then
+			closeAsked[pane] = os.time()
+			waitingRead({ "card", "--session", session, "--cached" }, function(data, err, cx2)
+				local card = if data then data.card else nil
+				if not cx2 or type(card) ~= "table" then
+					if err then
+						tern.log.warn("sterna: close when done", err)
+					end
+					return
+				end
+				-- The read took a while: the window may show a remote host now, whose
+				-- pane ids repeat ours, and the pane may be parked or run another session.
+				local now = closeWhenDone(cx2)
+				local still = paneInfo(cx2, pane)
+				local entry = waitingEntry(pane)
+				local close = val(card.close)
+				local health = waitingHealth()
+				if now[key] ~= session or not onLocalHost(cx2) or not still or still.busy or still.parked or opened
+					or not entry or entry.session ~= session
+					or card.agent_state == "working" or card.agent_state == "blocked"
+					or (type(close) == "table" and close.reason == "busy") or (health and health.unchecked == true) then
+					return
+				end
+				now[key], closeAsked[pane] = nil, nil
+				setCloseWhenDone(cx2, now)
+				local verdict = if type(close) == "table" then close.verdict else nil
+				if verdict == "safe" or verdict == "manual" then
+					cx2.layout:close(pane)
+				else
+					cx2:toast("info", "Sterna: left the session open",
+						if type(close) == "table" and type(close.text) == "string" then close.text else "it no longer waits on anything")
+				end
+			end)
+		end
+	end
+	if changed then
+		setCloseWhenDone(cx, armed)
+	end
+end
 
 -- A float whose owner parked or closed moves over another pane; a card belongs to its owner.
 local function dropOrphanCards(cx: WindowCx)
@@ -2729,7 +2825,7 @@ local function poll(cx: WindowCx?)
 	end
 	if cx then
 		restoreLayout(cx)
-		for _, step in { waitingRequest, dropOrphanCards, lead, publishPanes, refreshCards } do
+		for _, step in { waitingRequest, closeDone, dropOrphanCards, lead, publishPanes, refreshCards } do
 			local ok, err = pcall(step, cx)
 			if not ok then
 				tern.log.error("sterna:", err)

@@ -3760,7 +3760,7 @@ class RecapTests(SessionPrCase):
 
 
 class LabelTests(SessionPrCase):
-    YES = {"your_call": 0.0, "your_action": 0.0, "uncommitted": 0.0, "unpushed": 0.0, "finished": 0.0, "unverified": 0.0}
+    YES = {"your_call": 0.0, "your_action": 0.0, "uncommitted": 0.0, "unpushed": 0.0, "unverified": 0.0}
 
     def setUp(self) -> None:
         super().setUp()
@@ -3788,15 +3788,15 @@ class LabelTests(SessionPrCase):
         self.write(user("go"), said("reply"))
         return self.labels()["labels"][SID]
 
-    def test_a_decision_or_a_step_on_you_hides_finished(self) -> None:
-        self.assertEqual(self.judged(your_call=0.99, finished=0.9), ["your call"])
-        self.assertEqual(self.judged(your_action=0.97, finished=0.95), ["on you"])
-        self.assertEqual(self.judged(finished=0.97, unverified=0.98), ["unverified", "finished"])
+    def test_each_judgment_its_own_label(self) -> None:
+        self.assertEqual(self.judged(your_call=0.99, unverified=0.98), ["your call", "unverified"])
+        self.assertEqual(self.judged(your_action=0.97, unpushed=0.9), ["on you", "to push"])
+        self.assertEqual(self.judged(your_call=0.5), [])
 
     def test_to_commit_needs_git_to_agree(self) -> None:
-        self.assertEqual(self.judged(uncommitted=0.99, finished=0.9), ["to commit"])
+        self.assertEqual(self.judged(uncommitted=0.99), ["to commit"])
         self.dirty = False
-        self.assertEqual(self.judged(uncommitted=0.99, finished=0.9), ["finished"])
+        self.assertEqual(self.judged(uncommitted=0.99), [])
         self.dirty = None  # not a git folder: the reply decides
         self.assertEqual(self.judged(uncommitted=0.99), ["to commit"])
 
@@ -3828,13 +3828,22 @@ class LabelTests(SessionPrCase):
         self.assertEqual(answer["labels"], {})
 
     def test_a_failed_judgment_never_passes_off_older_labels(self) -> None:
-        self.assertEqual(self.judged(finished=0.97), ["finished"])
+        self.assertEqual(self.judged(your_call=0.97), ["your call"])
         self.write(user("next"), said("Should I ship it?"))
         with mock.patch.object(waiting, "_jev", side_effect=waiting.BadInput("Jev failed: 429")):
             answer = self.labels()
         self.assertEqual((answer["labels"], list(answer["errors"])), ({}, [SID]))
         card = self.cached()
-        self.assertEqual((card["labels"], card["labels_current"]), (["finished"], False))
+        self.assertEqual((card["labels"], card["labels_current"]), (["your call"], False))
+
+    def test_a_retired_label_in_the_cache_is_dropped(self) -> None:
+        self.assertEqual(self.judged(your_call=0.97), ["your call"])
+        path = waiting.state_paths.state_dir() / "labels.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["sessions"][SID]["labels"].append("finished")
+        path.write_text(json.dumps(data), encoding="utf-8")
+        card = self.cached()
+        self.assertEqual((card["labels"], card["labels_current"]), (["your call"], True))
 
     def cached(self) -> dict:
         return self.run_cli("card", "--session", SID, "--cached")["card"]

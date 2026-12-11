@@ -6667,7 +6667,6 @@ LABEL_QUESTIONS = {
         "type": "noul",
         "instructions": "Does `agent_reply` say that commits still need to be pushed or a release still needs to be published?",
     },
-    "finished": {"type": "noul", "instructions": "Does `agent_reply` report that the work the user asked for is done?"},
     "unverified": {"type": "noul", "instructions": "Does `agent_reply` say that some part of the work was not tested or checked?"},
 }
 
@@ -6706,21 +6705,19 @@ def _dirty(cwd: str | None) -> bool | None:
     return bool(done.stdout.strip()) if done.returncode == 0 else None
 
 
+# Every label `_labels` gives; a cached one outside it (`finished`, once) is dropped.
+LABELS = ("your call", "on you", "to commit", "to push", "unverified")
+
+
 def _labels(yes: dict[str, float], cwd: str | None) -> list[str]:
-    """The truth table: a decision or a manual step on you hides "finished", and so
-    does work still to commit or push. "to commit" also needs git to agree."""
-    call, action = yes["your_call"] > JEV_YES, yes["your_action"] > JEV_YES
+    """The truth table, in LABELS order: "to commit" also needs git to agree. A reply
+    that only says the work is done gets no label: Tern's own banner says a turn finished."""
     commit = yes["uncommitted"] > JEV_YES and _dirty(cwd) is not False
-    push = yes["unpushed"] > JEV_YES
-    labels = [
-        label for label, holds in (
-            ("your call", call), ("on you", action), ("to commit", commit), ("to push", push),
-            ("unverified", yes["unverified"] > JEV_YES),
-        ) if holds
-    ]
-    if yes["finished"] > JEV_YES and not (call or action or commit or push):
-        labels.append("finished")
-    return labels
+    holds = (
+        yes["your_call"] > JEV_YES, yes["your_action"] > JEV_YES, commit,
+        yes["unpushed"] > JEV_YES, yes["unverified"] > JEV_YES,
+    )
+    return [label for label, held in zip(LABELS, holds) if held]
 
 
 class LabelCache:
@@ -6743,7 +6740,7 @@ class LabelCache:
                 and all(isinstance(label, str) for label in row["labels"])
                 and _valid_time(row.get("at")) and stamp - _stamp(row["at"]) <= RECAP_KEPT_S
             ):
-                self.sessions[session] = row
+                self.sessions[session] = {**row, "labels": [label for label in row["labels"] if label in LABELS]}
 
     def save(self) -> None:
         with contextlib.suppress(OSError):

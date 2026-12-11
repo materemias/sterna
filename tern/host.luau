@@ -436,7 +436,7 @@ local store = {
 	labelsOff = false,
 	askLabels = nil :: (() -> ())?,
 	-- The session card in the window half tones them the same.
-	labelTones = { ["your call"] = "warning", ["on you"] = "warning", ["to commit"] = "info", ["to push"] = "info", finished = "success" } :: { [string]: string },
+	labelTones = { ["your call"] = "warning", ["on you"] = "warning", ["to commit"] = "info", ["to push"] = "info" } :: { [string]: string },
 	-- The enabled providers in detected order; nil while nothing is detected yet.
 	providers = function(self): { string }?
 		if not self.detected then

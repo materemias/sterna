@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Breaking
+
+- The dashboard's Usage tab opens with `Ctrl+Alt+P`, as Tern 0.9.52 takes `Ctrl+Alt+U`.
+
 ### Features
 
 - The session card lists the links shared in the session.
@@ -9,6 +13,7 @@
 - An open session card writes a new recap after three more prompts, once the agent is idle.
 - With `TYPESAFE_API_KEY` set, idle sessions show labels such as `your call` and `to commit`.
 - The session card closes or parks a set-aside session as its close verdict allows.
+- The session card's Close when done closes a working set-aside session once its turn ends.
 
 ## 2.0.1 (2026-12-10)
 

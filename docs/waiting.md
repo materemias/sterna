@@ -337,8 +337,9 @@ shows `Waits not checked since …`.
   It shows your sentence, what the session waits for, what happened since you
   left it with times, the next step, a recap of the session (written fresh
   when omp's is out of date), the links shared in it and its pull requests
-  with their state. Its buttons do Seen, Stop, Snooze and Retry, and Close
-  session or Park session when its close verdict allows it.
+  with their state. Its buttons do Seen, Stop, Snooze and Retry, Close
+  session or Park session when its close verdict allows it, and Close when
+  done while the agent's turn is all that keeps it open.
 - **The Waiting tab** (`Ctrl+Alt+W`) lists every set-aside session by group.
   Each row says whether the session is `running`, `parked`, `closed` or
   `elsewhere`, and typing filters by title, sentence, project, wait or state.
@@ -363,7 +364,7 @@ shows `Waits not checked since …`.
 | `Ctrl+Alt+B` | Set the focused session aside. On an omp pane it opens omp's own menu above the composer, which starts with the session's current waits (Seen, Stop or Snooze 1d for each); on other panes, Tern's shorter menu |
 | `Ctrl+Alt+W` | Open or close the Waiting tab |
 | `Ctrl+Alt+I` | Open or close the focused session's card |
-| `Ctrl+Alt+A` / `Ctrl+Alt+U` / `Ctrl+Alt+H` | The dashboard's Agents, Usage and History tabs |
+| `Ctrl+Alt+A` / `Ctrl+Alt+P` / `Ctrl+Alt+H` | The dashboard's Agents, Usage and History tabs |
 
 ### In omp
 

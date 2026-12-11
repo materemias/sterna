@@ -431,7 +431,10 @@ recap written before the session's later turns is headed "Earlier recap" and
 dimmed. Without any recap, the card shows the last exchange instead.
 Focus the card to use its buttons and links. When the session's close verdict
 allows, a **Close session** button closes its pane, or **Park session** parks
-it when it may only be parked. An open card keeps itself
+it when it may only be parked. While only the agent's running turn keeps it
+open, **Close when done** closes the pane once that turn ends and the verdict
+allows it; if the session is then still park only, it stays open and a toast
+says why. **Keep open** takes that back. An open card keeps itself
 current: it redraws as soon as the session's waits change, rereads times, agent
 state and the last exchange every minute, and its pull request states every
 10 minutes.
@@ -439,8 +442,10 @@ Outside Tern, `Ctrl+Alt+I` shows the same details above the composer.
 
 **Labels** say what an idle omp session's last reply left for you: `your call`
 (it asks you to decide or approve), `on you` (a step you do yourself), `to
-commit` (it says changes aren't committed, and git agrees), `to push`,
-`unverified` (it says something wasn't checked) and `finished`. TypeSafe's Jev
+commit` (it says changes aren't committed, and git agrees), `to push` and
+`unverified` (it says something wasn't checked). They cover a reply that ends
+the turn: an agent stopped on a question or an approval isn't idle, and
+Tern's own Needs you cards show it. TypeSafe's Jev
 judges them from your last prompt and the agent's last reply, once per turn,
 and only while you look: under the recap on an open card, and on the Agents
 list's rows while the list is open. They need `TYPESAFE_API_KEY` in Tern's

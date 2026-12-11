@@ -221,6 +221,81 @@ do (function()
 		fake.kv.waitingView = nil
 	end)
 
+	check("card_close_done: a working session closes once a fresh read after its turn allows it", function()
+		fresh()
+		table.clear(cardLive)
+		table.clear(closeAsked)
+		fake.kv.summary = { waiting = { panes = { ["5"] = { session = "s1" } } } }
+		local about = CARD_ABOUT .. "5 for session s1. Seen…"
+		local panes = { { pane = 5, tab = 1, parked = false, busy = true }, { pane = 9, tab = 1 } }
+		local cx = fakeCx("w1", "local", panes)
+		cx.canvas = { list = function() return {} end, set = function() end }
+		local closed: { number } = {}
+		cx.layout.close = function(_, pane: number)
+			table.insert(closed, pane)
+		end
+		local function dock(reason: string): string
+			local card = { session_id = "s1", waits = { { id = "w1" } }, has_record = true, close = { verdict = "park", reason = reason, text = "x" } }
+			return fake.text(cardDock(cx, 5, card, false))
+		end
+		local function arm()
+			fake.handlers.canvas_action({ pane = 9, owner = "sterna", act = "card_close_done", about = about }, cx)
+		end
+		-- One poll after the turn: the read it starts; `between` runs before its answer,
+		-- the card with `verdict`/`reason`.
+		local function afterTurn(verdict: string, reason: string, state: string?, between: (() -> ())?)
+			table.clear(closeAsked)
+			local before = #fake.runsOf("sterna_waiting.py")
+			closeDone(cx)
+			local reads = fake.runsOf("sterna_waiting.py")
+			assert(#reads == before + 1 and fake.has(reads[#reads].argv, "card"), "reads: " .. #reads - before)
+			reads[#reads].cx = cx
+			if between then
+				between()
+			end
+			local card = { session_id = "s1", agent_state = state or "idle", close = { verdict = verdict, reason = reason, text = "park only: " .. reason } }
+			assert(fake.answer(reads[#reads], { stdout = fake.json({ ok = true, card = card }) }) == nil)
+		end
+		assert(string.find(dock("busy"), "Close when done", 1, true), "busy: " .. dock("busy"))
+		assert(not string.find(dock("job"), "Close when done", 1, true), "job: " .. dock("job"))
+		arm()
+		-- Armed, it can be taken back whatever the verdict says by now.
+		assert(string.find(dock("work"), "Keep open", 1, true), "armed: " .. dock("work"))
+		table.clear(closed)
+		local runs = #fake.runsOf("sterna_waiting.py")
+		closeDone(cx)
+		assert(#fake.runsOf("sterna_waiting.py") == runs, "read mid-turn")
+		panes[1].busy = false
+		afterTurn("park", "busy", "working") -- the pane is idle, the session not yet
+		-- While the read runs the window switches to a remote host with a pane 5 of
+		-- its own, or the pane takes up another session: nothing closes.
+		local localHost = cx.hosts.current
+		afterTurn("safe", "prompt", nil, function()
+			cx.hosts.current = function()
+				return { id = 1, name = "remote", kind = "remote", current = true, sessions = {}, panes = {} }
+			end
+		end)
+		cx.hosts.current = localHost
+		afterTurn("safe", "prompt", nil, function()
+			fake.kv.summary = { waiting = { panes = { ["5"] = { session = "s2" } } } }
+		end)
+		assert(#closed == 0, "closed another pane: " .. tern.json.encode(closed))
+		fake.kv.summary = { waiting = { panes = { ["5"] = { session = "s1" } } } }
+		afterTurn("safe", "prompt")
+		assert(#closed == 1 and closed[1] == 5, "closed: " .. tern.json.encode(closed))
+		assert(fake.kv["closeWhenDone:w1"] == nil, "still armed: " .. tern.json.encode(fake.kv["closeWhenDone:w1"]))
+		-- Still park only once the turn is over: it stays open and says why.
+		arm()
+		table.clear(closed)
+		afterTurn("park", "turn")
+		assert(#closed == 0 and fake.kv["closeWhenDone:w1"] == nil, "park only: " .. tern.json.encode(closed))
+		assert(string.find(cx.toasts[#cx.toasts], "left the session open", 1, true), "toast: " .. tostring(cx.toasts[#cx.toasts]))
+		-- Parking it takes the arm back: a parked pane never closes.
+		arm()
+		fake.handlers.canvas_action({ pane = 9, owner = "sterna", act = "card_park_session", about = about }, cx)
+		assert(fake.kv["closeWhenDone:w1"] == nil, "armed after park")
+	end)
+
 	check("openCard: an out-of-date recap is written fresh once, with links and no last exchange under it", function()
 		fresh()
 		table.clear(cardLive)
@@ -313,12 +388,12 @@ do (function()
 			return found
 		end
 		local card = { session_id = "s1", provider = "omp", agent_state = "idle", recap = "Old.", recap_stale = true,
-			prompts_since_recap = 2, labels_enabled = true, labels_current = false, labels = { "finished" } }
+			prompts_since_recap = 2, labels_enabled = true, labels_current = false, labels = { "your call" } }
 		refreshCards(cx)
 		local reads = runs("card")
 		assert(#reads == 1, "card reads: " .. #reads)
 		assert(fake.answer(reads[1], { stdout = fake.json({ ok = true, card = card }) }) == nil)
-		assert(not string.find(views[#views], "finished", 1, true), "an older turn's label: " .. views[#views])
+		assert(not string.find(views[#views], "your call", 1, true), "an older turn's label: " .. views[#views])
 		assert(#runs("recap") == 0, "a recap after 2 prompts")
 		local labels = runs("labels")
 		assert(#labels == 1, "labels runs: " .. #labels)
