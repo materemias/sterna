@@ -17,6 +17,8 @@ jobs:
       - name: Install dependencies
         run: pacman -Syu --noconfirm --needed base-devel cmake python python-hypothesis qt6-declarative kirigami kcmutils libplasma git bun luau
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the commit-message test needs a pull request merge's parents to skip it
       # The container runs as root on a checkout the runner's user owns: git refuses it as dubious.
       - name: Trust the checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -39,6 +41,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -53,6 +57,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
