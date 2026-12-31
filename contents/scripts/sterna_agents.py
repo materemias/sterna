@@ -2141,7 +2141,7 @@ def _tern_panes(
         try:
             proc = subprocess.run(
                 [tern_bin() or "tern", "inspect", "--json"], capture_output=True, text=True,
-                timeout=3.0, check=False, env=tern_env(socket, pane),
+                encoding="utf-8", errors="replace", timeout=3.0, check=False, env=tern_env(socket, pane),
             )
             if proc.returncode != 0:
                 return {}, {}, None if sleeps else {}

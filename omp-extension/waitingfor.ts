@@ -18,8 +18,11 @@ const CLI = path.join(SCRIPTS, "sterna_waiting.py");
 /** The set-aside items, shared with Tern's picker. */
 const MENU_FILE = path.join(SCRIPTS, "waiting_menu.json");
 const WINDOWS = process.platform === "win32";
-/** The helpers' interpreter, an argv prefix: on Windows `python3` is the Microsoft Store's stub. */
-const PYTHON = WINDOWS ? (Bun.which("py") ? ["py", "-3"] : ["python"]) : ["python3"];
+/**
+ * The helpers' interpreter, an argv prefix: on Windows `python3` is the Microsoft Store's stub, and
+ * UTF-8 mode reads what git prints, as in the Tern host's `pythonPath`.
+ */
+const PYTHON = WINDOWS ? [...(Bun.which("py") ? ["py", "-3"] : ["python"]), "-X", "utf8"] : ["python3"];
 /** As state_paths.state_dir(): an absolute XDG_STATE_HOME, else %LOCALAPPDATA% on Windows, else ~/.local/state. */
 const STATE_BASE = process.env.XDG_STATE_HOME ?? "";
 const LOCAL_APP_DATA = WINDOWS ? (process.env.LOCALAPPDATA ?? "") : "";

@@ -25,12 +25,14 @@ local function pythonPath(): { string }
 	if tern.runtime.os == "windows" then
 		-- `python3` is the Microsoft Store's stub there; the py launcher picks the
 		-- newest Python 3 installed, else `python` is the one on PATH.
+		-- UTF-8 mode, as `tern` and git print UTF-8 and Python would decode it in
+		-- the ANSI code page, which fails on the bytes that page leaves undefined.
 		for dir in string.gmatch(tern.getenv("PATH") or "", "[^;]+") do
 			if tern.fs.exists(dir .. "\\py.exe") then
-				return { "py", "-3" }
+				return { "py", "-3", "-X", "utf8" }
 			end
 		end
-		return { "python" }
+		return { "python", "-X", "utf8" }
 	end
 	if not MACOS then
 		return { "python3" }

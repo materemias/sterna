@@ -618,8 +618,10 @@ local function python(script: string, args: { string }, done: (ProcessResult, Wi
 		for i, a in prefix do
 			argv[i] = a
 		end
+	elseif type(prefix) == "string" then
+		argv = { prefix }
 	else
-		table.insert(argv, if type(prefix) == "string" then prefix elseif WINDOWS then "python" else "python3")
+		argv = if WINDOWS then { "python", "-X", "utf8" } else { "python3" }
 	end
 	common.python(argv, script, args, 30000, done)
 end

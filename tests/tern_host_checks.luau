@@ -25,6 +25,21 @@ do (function()
 		tick()
 	end
 
+	check("windows_helpers_run_in_utf8_mode", function()
+		fresh()
+		local os_, getenv = tern.runtime.os, tern.getenv
+		tern.runtime.os = "windows"
+		tern.getenv = function(name: string): string?
+			return if name == "PATH" then "C:\\Windows;C:\\Tools" else getenv(name)
+		end
+		local plain = table.concat(pythonPath(), "|")
+		fake.files["C:\\Windows\\py.exe"] = ""
+		local launcher = table.concat(pythonPath(), "|")
+		tern.runtime.os, tern.getenv = os_, getenv
+		assert(plain == "python|-X|utf8", plain)
+		assert(launcher == "py|-3|-X|utf8", launcher)
+	end)
+
 	check("agent previews sort by conversation, not scan time or background tools", function()
 		fresh()
 		fake.win.waitingPanes = { w = { at = os.clock(), sidebar = true } }

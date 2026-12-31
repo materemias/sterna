@@ -2416,6 +2416,16 @@ def _json_path(data: object, path: str) -> tuple[bool, object]:
     return True, data
 
 
+def _output_text(output: bytes) -> str:
+    """A check's output: UTF-8, else on Windows the ANSI code page, which many
+    programs there still print. The same in and out of Python's UTF-8 mode."""
+    try:
+        text = output.decode("utf-8")
+    except UnicodeDecodeError:
+        text = output.decode("mbcs" if state_paths.WINDOWS else "utf-8", "replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _run_argv(
     argv: list[str], cwd: str | None, env: dict[str, str] | None = None, timeout: float | None = None,
 ) -> tuple[int | None, str, str]:
@@ -2428,7 +2438,7 @@ def _run_argv(
     try:
         process = subprocess.Popen(
             argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, errors="replace", cwd=cwd, env=env, **group,
+            stderr=subprocess.PIPE, cwd=cwd, env=env, **group,
         )
     except (OSError, ValueError) as error:
         # Windows' error for a missing cwd (WinError 267) names no folder.
@@ -2447,8 +2457,8 @@ def _run_argv(
     finally:
         if job:
             _kernel32().CloseHandle(job)
-    lines = stderr.strip().splitlines()
-    return process.returncode, stdout, lines[-1][:200] if lines else ""
+    lines = _output_text(stderr).strip().splitlines()
+    return process.returncode, _output_text(stdout), lines[-1][:200] if lines else ""
 
 
 def _job_holding(process: subprocess.Popen) -> int | None:
