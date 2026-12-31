@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.2.5 (2026-12-31)
+
 ### Breaking
 
 - Update Tern to 1.0.8 or later before you update Sterna.
