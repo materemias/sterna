@@ -274,7 +274,7 @@ build, so there usage comes from omp and Meridian only, or you turn it off.
 
 | Requirement | Tern | Plasma | Enables |
 | --- | :---: | :---: | --- |
-| [Tern](https://stencil.so/tern) 1.0.3 or later | Required | | The dashboard, the [sidebar](#session-sidebar) and the widgets |
+| [Tern](https://stencil.so/tern) 1.0.8 or later | Required | | The dashboard, the [sidebar](#session-sidebar) and the widgets |
 | Python 3.10+ | Required | Required | The shared helpers |
 | [omp](https://github.com/can1357/oh-my-pi) 19.2.1 or later | Optional | Optional | Usage for Claude, Codex, z.ai and OpenCode Go (see [where usage comes from](docs/usage.md#where-usage-comes-from)); `/wait`, the agent's `waitingfor` tool, the row above the composer and prompt delivery for set-aside sessions |
 | [`gh`](https://cli.github.com), logged in | Optional | Optional | Pull request and release waits |
@@ -470,8 +470,8 @@ git pull
 tern plugin reload
 ```
 
-If you're upgrading from 2.0.1 or earlier, update Tern to 1.0.3 first: older
-versions can't load Sterna.
+If you're upgrading from 2.2.4 or earlier, update Tern to 1.0.8 first: Sterna
+can't save its state on older versions.
 
 Plasma widget: see [KDE Plasma widget › Update](docs/plasma.md#update).
 

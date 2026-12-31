@@ -12,6 +12,7 @@ drop their `test_` prefix.
 
 - Only the host half calls `tern.kv.set`. The window half writes through `common.store`, and either half may read both. Tern 1.0.4's `kv.json` lost 4 of 1,200 concurrent writes. (`window_half_never_sets_tern_kv`)
 - A store read that meets half a file keeps the last good value, or takes the key's spare file after a restart, because `tern.fs.write` isn't atomic. Write the spare first, so one of the two is always whole. (`common.store`; "store: a file cut short gives the last value…", "store: a crash while the file is written…")
+- Write one file of a store key at a time, and answer reads from memory until the write is done. `tern.fs.write` runs off-thread in no order since Tern 1.0.8: of 200 keys set twice in a row, 20 kept the older value and 169 gave it when read at once. A failed write reaches only its `:next`, never the caller. (`write` in `common`; "store: quick sets of a key…", "store: an unchanged value isn't written…")
 - Give each window its own store key for what it reads, changes and saves, because two windows would overwrite each other in a shared map. (`marks`; "marks of closed panes go, and windows don't touch each other's")
 - Setting a store key to nil keeps its file, without a value. Deleting the file would bring back what an older build left in `tern.kv`. (`common.store.set`)
 - The host publishes a key only when its encoded value changed, because every VM rereads the whole `kv.json`. Leave clock fields such as `now` out of the comparison. (`applyWaiting`, `publishSummary` in `host`)

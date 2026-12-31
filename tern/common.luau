@@ -61,6 +61,10 @@ local STORE_DIR = tern.plugin.data .. "/window"
 -- The last good content this VM saw of each key: `tern.fs.write` isn't atomic, so
 -- a read can meet half a file.
 local stored: { [string]: { text: string, value: any } } = {}
+-- The newest value set of each key while its files are written. `tern.fs.write`
+-- runs off-thread, in no order: a key's writes go one after another, and `get`
+-- gives the value set until they are done.
+local writing: { [string]: { text: string, value: any } } = {}
 
 -- Capitals are escaped too, for file systems that ignore case. The spare takes
 -- each value first, so a crash while either file is written leaves the other whole.
@@ -90,6 +94,10 @@ local function saved(ok: boolean, text: string): { text: string, value: any }?
 end
 
 function common.store.get(key: string): any
+	local newest = writing[key]
+	if newest then
+		return newest.value
+	end
 	local file, spare = storeFile(key)
 	local ok, text = pcall(tern.fs.read, file)
 	if not ok and not tern.fs.exists(file) then
@@ -105,12 +113,44 @@ function common.store.get(key: string): any
 	return if last then last.value else nil
 end
 
--- Raises when the file can't be written. nil leaves a file without `v`, which
--- keeps an older build's value in `tern.kv` from coming back.
-function common.store.set(key: string, value: any)
+-- Writes the key's newest value, then again while a newer one was set meanwhile.
+local function write(key: string)
+	local entry = writing[key]
 	local file, spare = storeFile(key)
+	local function finished(err: string?)
+		if err then
+			tern.log.error("sterna: couldn't save", key, err)
+		else
+			stored[key] = entry
+		end
+		if writing[key] ~= entry then
+			write(key)
+		else
+			writing[key] = nil
+		end
+	end
+	tern.fs.write(spare, entry.text):next(function(_, err)
+		if err then
+			finished(err)
+			return
+		end
+		tern.fs.write(file, entry.text):next(function(_, fileErr)
+			finished(fileErr)
+		end)
+	end)
+end
+
+-- Returns before the file is written; a write that fails is logged, and `get` gives
+-- the last saved value again. nil leaves a file without `v`, which keeps an older
+-- build's value in `tern.kv` from coming back.
+function common.store.set(key: string, value: any)
+	local file = storeFile(key)
 	local text = tern.json.encode({ v = value })
-	local ok, current = pcall(tern.fs.read, file)
+	local newest = writing[key]
+	local ok, current = true, if newest then newest.text else nil
+	if not newest then
+		ok, current = pcall(tern.fs.read, file)
+	end
 	if ok and current == text then
 		return
 	end
@@ -123,9 +163,15 @@ function common.store.set(key: string, value: any)
 	if not tern.fs.exists(STORE_DIR) then
 		tern.fs.mkdir(STORE_DIR)
 	end
-	tern.fs.write(spare, text)
-	tern.fs.write(file, text)
-	stored[key] = { text = text, value = frozen(tern.json.decode(text).v) }
+	if not newest then
+		-- What a failed write goes back to, read before it can spoil either file.
+		local before = common.store.get(key)
+		stored[key] = stored[key] or { text = "", value = before }
+	end
+	writing[key] = { text = text, value = frozen(tern.json.decode(text).v) }
+	if not newest then
+		write(key)
+	end
 end
 
 return common

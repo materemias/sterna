@@ -241,6 +241,7 @@ do (function()
 		refreshRail(fakeCx("w", "remote", {}))
 		assert(marks.all(cx)["2"], "a window on a remote host pruned a local pane")
 		-- The other window saves while this one is between its read and its write.
+		fake.flush()
 		local set, raced = tern.fs.write, false
 		function tern.fs.write(path, text)
 			if not raced then
@@ -454,6 +455,7 @@ do (function()
 	check("store: a file cut short gives the last value, until it is whole again", function()
 		fresh()
 		common.store.set("waitingResumes", { r1 = { result = "done" } })
+		fake.flush()
 		local file = "/plugin-data/sterna/window/waiting%52esumes.json"
 		local text = fake.files[file]
 		fake.kv.waitingResumes = { r0 = {} }
@@ -466,6 +468,7 @@ do (function()
 	check("store: a crash while the file is written leaves the value in its spare", function()
 		fresh()
 		common.store.set("before", { a = 1 })
+		fake.flush()
 		local text = fake.files["/plugin-data/sterna/window/before.spare.json"]
 		-- A key this VM never read, as after a restart.
 		fake.files["/plugin-data/sterna/window/crashed.json"] = string.sub(text, 1, 5)
@@ -476,17 +479,85 @@ do (function()
 		assert(common.store.get("crashed").a == 2)
 	end)
 
-	check("store: an unchanged value isn't written, a failed write raises and can be retried", function()
+	check("store: an unchanged value isn't written, a failed write is logged and can be retried", function()
 		fresh()
+		local file = "/plugin-data/sterna/window/sidebar%4cayout.json"
 		common.store.set("sidebarLayout", { left = true })
+		fake.flush()
+		common.store.set("sidebarLayout", { left = true })
+		assert(#fake.fileOps == 0, "an unchanged value was written")
+		for _, failing in { true, file } :: { any } do
+			fake.failWrites, fake.logs = failing, {}
+			common.store.set("sidebarLayout", { left = false })
+			fake.flush()
+			assert(#fake.logs == 1 and string.find(fake.logs[1], "write failed", 1, true), "a failed write passed silently")
+			assert(common.store.get("sidebarLayout").left == true, "a value that wasn't saved is given")
+			fake.failWrites = false
+			common.store.set("sidebarLayout", { left = false })
+			fake.flush()
+			assert(fake.files[file] == tern.json.encode({ v = { left = false } }), "left the file cut short")
+			common.store.set("sidebarLayout", { left = true })
+			fake.flush()
+		end
+	end)
+
+	check("store: a failed first save after a restart gives the value saved before", function()
+		local good = tern.json.encode({ v = "old" })
+		-- What the last run left, in keys this VM never read: whole, cut short with a
+		-- good spare, saved in tern.kv only, and never saved.
+		for name, left in {
+			whole = { file = good, spare = good, want = "old" },
+			torn = { file = string.sub(good, 1, 3), spare = good, want = "old" },
+			legacy = { kv = "old", want = "old" },
+			unsaved = {},
+		} :: { [string]: any } do
+			for _, part in { "file", "spare" } do
+				fresh()
+				local key = name .. "_" .. part
+				local path = "/plugin-data/sterna/window/" .. key
+				local paths = { file = path .. ".json", spare = path .. ".spare.json" }
+				fake.files[paths.file], fake.files[paths.spare], fake.kv[key] = left.file, left.spare, left.kv
+				fake.failWrites = paths[part]
+				common.store.set(key, "new")
+				fake.flush()
+				assert(common.store.get(key) == left.want, key .. ": " .. tostring(common.store.get(key)))
+				fake.failWrites = false
+				common.store.set(key, "new")
+				fake.flush()
+				assert(common.store.get(key) == "new", key .. ": the retry wasn't saved")
+			end
+		end
+	end)
+
+	check("store: quick sets of a key are read back at once and end on the newest", function()
+		fresh()
+		local file, spare = "/plugin-data/sterna/window/quick.json", "/plugin-data/sterna/window/quick.spare.json"
+		for i = 1, 3 do
+			common.store.set("quick", i)
+			assert(common.store.get("quick") == i, "an older value was read")
+			assert(#fake.fileOps == 1, "two writes of a key at once")
+		end
+		fake.flush()
+		local text = tern.json.encode({ v = 3 })
+		assert(fake.files[file] == text and fake.files[spare] == text, "an older value was kept")
+		-- Set back to what the file holds while another value is on its way.
+		common.store.set("quick", 4)
+		common.store.set("quick", 3)
+		fake.flush()
+		assert(fake.files[file] == text and common.store.get("quick") == 3, "the value set last was dropped")
+		common.store.set("quick", 5)
+		common.store.set("quick", nil)
+		fake.flush()
+		assert(common.store.get("quick") == nil, "a deleted key came back")
+		-- A newer value is still saved when the write before it fails.
 		fake.failWrites = true
-		common.store.set("sidebarLayout", { left = true })
-		assert(not pcall(common.store.set, "sidebarLayout", { left = false }), "a failed write passed silently")
-		assert(common.store.get("sidebarLayout").left == true)
+		common.store.set("quick", 6)
+		common.store.set("quick", 7)
+		local op = table.remove(fake.fileOps) :: any
 		fake.failWrites = false
-		common.store.set("sidebarLayout", { left = true })
-		assert(fake.files["/plugin-data/sterna/window/sidebar%4cayout.json"] == tern.json.encode({ v = { left = true } }),
-			"left the file cut short")
+		op.done(nil, "disk full")
+		fake.flush()
+		assert(common.store.get("quick") == 7 and fake.files[file] == tern.json.encode({ v = 7 }))
 	end)
 
 	check("store: keys differing in case or punctuation get their own portable file names", function()
@@ -495,6 +566,7 @@ do (function()
 		for i, key in keys do
 			common.store.set(key, i)
 		end
+		fake.flush()
 		local names = {}
 		for file in fake.files do
 			local name = string.match(file, "^/plugin%-data/sterna/window/([%w%%_.-]+)$")

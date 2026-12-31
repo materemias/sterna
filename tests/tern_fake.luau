@@ -107,12 +107,32 @@ do
 	})
 	-- The window half gets kv tables frozen, as Tern protects them there.
 	fake.frozenKv = false
+	-- Finishes the file writes and removals under way, the newest first, as Tern
+	-- runs them off-thread in no order; then the ones their callbacks start.
+	fake.fileOps = {}
+	function fake.flush()
+		while #fake.fileOps > 0 do
+			local op = table.remove(fake.fileOps) :: any
+			local ok, err = pcall(op.run)
+			if op.done then
+				op.done(nil, if ok then nil else tostring(err))
+			end
+		end
+	end
+	local function fileOp(run: () -> ()): any
+		local op = { run = run, done = nil :: any }
+		table.insert(fake.fileOps, op)
+		return { next = function(_, done: any)
+			op.done = done
+		end }
+	end
 	function fake.reset()
+		fake.flush()
 		fake.kv = {}
 		fake.mounts = {}
 		fake.failKv = {} -- key -> true: setting it raises
 		fake.files = {}
-		fake.failWrites = false -- true: a file write leaves the file cut short and raises
+		fake.failWrites = false -- true, or one path: writing it fails and leaves the file cut short
 		fake.runs = {}
 		fake.panes = {}
 		fake.logs = {}
@@ -171,15 +191,19 @@ do
 				return fake.files[path] ~= nil
 			end,
 			mkdir = function(_path: string) end,
-			write = function(path: string, text: string)
-				if fake.failWrites then
-					fake.files[path] = string.sub(text, 1, #text // 2)
-					error("write failed: " .. path)
-				end
-				fake.files[path] = text
+			write = function(path: string, text: string): any
+				return fileOp(function()
+					if fake.failWrites == true or fake.failWrites == path then
+						fake.files[path] = string.sub(text, 1, #text // 2)
+						error("write failed: " .. path)
+					end
+					fake.files[path] = text
+				end)
 			end,
-			remove = function(path: string)
-				fake.files[path] = nil
+			remove = function(path: string): any
+				return fileOp(function()
+					fake.files[path] = nil
+				end)
 			end,
 		},
 		json = {

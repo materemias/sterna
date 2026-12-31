@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+### Breaking
+
+- Update Tern to 1.0.8 or later before you update Sterna.
+
 ### Fixes
 
+- The Tern plugin keeps the newest saved state, such as pane marks, on Tern 1.0.8.
 - Agents list on Windows when a tab title has characters outside the system's code page. (#6 by @Emirfs)
 
 ## 2.2.4 (2026-12-29)
